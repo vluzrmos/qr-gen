@@ -89,6 +89,38 @@ A cada release publicada (tag `v*`), o GitHub Actions gera automaticamente:
 
 ---
 
+## ⚠️ Problemas Conhecidos
+
+### Erro ao salvar em Documentos / Imagens / Área de Trabalho (Acesso Controlado a Pastas)
+
+Se o **Acesso Controlado a Pastas** (proteção contra ransomware do Windows Defender) estiver ativo, o Windows bloqueia o QR Gen de gravar nas pastas protegidas, inclusive quando estão no OneDrive. Nesse caso aparece um erro enganoso, como *"Arquivo não encontrado"* ou *"O sistema não pode encontrar o arquivo especificado"*.
+
+Para confirmar, veja o Visualizador de Eventos em `Microsoft-Windows-Windows Defender/Operational`, Event ID `1123`.
+
+Para resolver, escolha uma das opções:
+
+1. **Pela interface:** Segurança do Windows → Proteção contra vírus e ameaças → Gerenciar proteção contra ransomware → **Permitir um app por meio de Acesso a pastas controladas** → **Adicionar um aplicativo permitido** → *Aplicativos bloqueados recentemente*.
+2. **Pelo PowerShell (como Administrador):**
+
+   ```powershell
+   Add-MpPreference -ControlledFolderAccessAllowedApplications "$env:LOCALAPPDATA\Programs\QrGen\qr-gen.exe"
+   ```
+
+   Para desfazer:
+
+   ```powershell
+   Remove-MpPreference -ControlledFolderAccessAllowedApplications "$env:LOCALAPPDATA\Programs\QrGen\qr-gen.exe"
+   ```
+
+   > **Atenção:** rode o comando na conta do usuário que instalou o QR Gen. Se abrir o PowerShell como Administrador com **outra** conta, `$env:LOCALAPPDATA` aponta para a pasta dessa outra conta. Nesse caso, escreva o caminho completo, por exemplo `C:\Users\<seu-usuário>\AppData\Local\Programs\QrGen\qr-gen.exe`.
+
+3. **Ou** salve em uma pasta não protegida (por exemplo, `Downloads` ou outra unidade).
+
+> [!NOTE]
+> A permissão vale apenas para o **caminho exato** do executável. O caminho acima é o padrão do instalador (`qr-gen-setup-x64.exe`). A versão portátil (`qr-gen-portable-x64.exe`, na pasta onde você a guardou), o build de desenvolvimento (`target\release\qr-gen.exe`) e uma instalação em outra pasta precisam ser liberados **separadamente**, cada um com o seu caminho completo.
+
+---
+
 ## Como compilar
 
 Requisitos: [Rust](https://rustup.rs/) (toolchain `x86_64-pc-windows-msvc`) no Windows 10 ou Windows 11.
