@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
 mod app_window;
+mod capture;
 mod d2d_ui;
 mod dialog;
 mod export;
 mod payload;
+mod qr_read;
 mod qr_render;
 mod size_dialog;
 mod tray;

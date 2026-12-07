@@ -9,39 +9,47 @@ use windows_sys::Win32::Graphics::Gdi::{
     MonitorFromPoint, PAINTSTRUCT, SetBkColor, SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETMARGINS, EM_SETSEL};
+use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_SETCUEBANNER, EM_SETMARGINS, EM_SETSEL};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
-    EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, GWLP_USERDATA, GetClientRect,
-    GetCursorPos, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HICON, IDC_ARROW,
-    IDC_HAND, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW, MINMAXINFO,
-    RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL,
+    EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA,
+    GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HICON,
+    IDC_ARROW, IDC_HAND, IDC_SIZEALL, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadCursorW,
+    LoadImageW, MINMAXINFO, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
+    WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP, WS_VSCROLL,
 };
 
+use crate::capture;
 use crate::d2d_ui::{
     C_AMBER, C_BG, C_BORDER, C_BORDER_BRIGHT, C_DANGER, C_EMERALD, C_EMERALD_HOVER, C_INPUT_BG,
     C_MUTED, C_ORANGE, C_PRIMARY, C_PRIMARY_HOVER, C_SURFACE, C_SURFACE_HOVER, C_TEXT, D2dCanvas,
-    RectF, TextAlign, TextWeight, draw_card_icon, draw_qr_vector, draw_round_rect, draw_text,
-    fill_and_stroke_round_rect, fill_round_rect, hex_color, rgb,
+    RectF, TextAlign, TextWeight, draw_area_capture_icon, draw_card_icon, draw_clipboard_icon,
+    draw_open_file_icon, draw_others_icon, draw_qr_vector, draw_reader_icon, draw_round_rect,
+    draw_text, draw_visibility_icon, fill_and_stroke_round_rect, fill_round_rect, hex_color, rgb,
 };
 use crate::export;
-use crate::payload::{FormData, PayloadHint, QrKind, WifiAuth};
+use crate::payload::{CardItem, FormData, PayloadHint, QrKind, WifiAuth};
+use crate::qr_read::{self, ParsedQrContent};
 use crate::qr_render::{GeneratedQr, QrEcc, QrStyle, rgb_hex};
 use crate::size_dialog::{ExportActionKind, show_size_dialog};
 use crate::tray::{
     self, IDM_APPLY_UPDATE, get_available_update_version, is_auto_update_enabled_flag,
     is_minimize_to_tray_flag, show_app_menu,
 };
-use crate::win_util::{apply_dark_titlebar, copy_text_to_clipboard, pick_color_dialog, to_wide};
+use crate::updater;
+use crate::win_util::{
+    apply_dark_titlebar, copy_text_to_clipboard, open_image_file_dialog, pick_color_dialog,
+    save_text_file_dialog, to_wide,
+};
 
 static REGISTER_MAIN_CLASS: Once = Once::new();
 const MAIN_CLASS_NAME: &str = "QrGenMainWindowClass";
@@ -52,6 +60,7 @@ const EC_LEFTMARGIN: usize = 1;
 const EC_RIGHTMARGIN: usize = 2;
 
 const TIMER_TOAST_CLEAR: usize = 10;
+const TIMER_ANIM: usize = 11;
 
 const COLREF_INPUT_BG: u32 = 0x0020_120B; // #0B1220
 const COLREF_TEXT: u32 = 0x00FC_FAF8; // #F8FAFC
@@ -59,10 +68,13 @@ const COLREF_TEXT: u32 = 0x00FC_FAF8; // #F8FAFC
 const SINGLE_EDIT_COUNT: usize = 8;
 const IDC_SINGLE_BASE: isize = 500;
 const IDC_MULTI_EDIT: isize = 510;
+const IDC_READER_EDIT: isize = 511;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Gallery,
+    Others,
+    Reader,
     Editor(QrKind),
 }
 
@@ -130,9 +142,15 @@ struct ActiveField {
 enum HitId {
     HeaderBack,
     HeaderUpdatePill,
-    HeaderTrayHide,
     HeaderMenu,
-    GalleryCard(usize),
+    ToggleCardVisibility(QrKind),
+    Card(CardItem),
+    ReaderSelectArea,
+    ReaderOpenFile,
+    ReaderPrimaryAction,
+    ReaderCopy,
+    ReaderSave,
+    ReaderClear,
     ClearForm,
     TogglePasswordVis,
     WifiAuth(usize),
@@ -163,10 +181,40 @@ struct Toast {
     is_error: bool,
 }
 
+#[derive(Clone, Copy)]
+struct DragCandidate {
+    item: CardItem,
+    down_x: f32,
+    down_y: f32,
+    offset_x: f32,
+    offset_y: f32,
+    w: f32,
+    h: f32,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveDrag {
+    item: CardItem,
+    cur_x: f32,
+    cur_y: f32,
+    offset_x: f32,
+    offset_y: f32,
+    w: f32,
+    h: f32,
+}
+
 struct AppState {
     tray_hwnd: HWND,
     hwnd: HWND,
     screen: Screen,
+    return_screen: Screen,
+    main_cards_mask: u32,
+    card_order: Vec<CardItem>,
+    card_slots: Vec<(CardItem, RectF)>,
+    card_anim_pos: HashMap<CardItem, (f32, f32)>,
+    anim_active: bool,
+    drag_candidate: Option<DragCandidate>,
+    active_drag: Option<ActiveDrag>,
     form: FormData,
     style: QrStyle,
     svg_transparent_bg: bool,
@@ -174,8 +222,13 @@ struct AppState {
     preview_qr: Option<GeneratedQr>,
     preview_error: Option<String>,
     preview_empty_hint: Option<String>,
+    reader_result: Option<ParsedQrContent>,
+    reader_source_hint: String,
+    reader_error: Option<String>,
     single_edits: [HWND; SINGLE_EDIT_COUNT],
     multi_edit: HWND,
+    reader_edit: HWND,
+    reader_card_rect: RectF,
     active_fields: Vec<ActiveField>,
     hwnd_to_target: HashMap<isize, FieldTarget>,
     hit_rects: Vec<HitRect>,
@@ -188,6 +241,7 @@ struct AppState {
     dpi: i32,
     input_brush: HBRUSH,
     edit_font: HFONT,
+    reader_font: HFONT,
     canvas: D2dCanvas,
 }
 
@@ -344,12 +398,73 @@ impl AppState {
             if !self.multi_edit.is_null() {
                 ShowWindow(self.multi_edit, SW_HIDE);
             }
+            if !self.reader_edit.is_null() {
+                ShowWindow(self.reader_edit, SW_HIDE);
+            }
         }
         self.active_fields.clear();
         self.hwnd_to_target.clear();
     }
 
+    fn visible_cards(&self, screen: Screen) -> Vec<CardItem> {
+        match screen {
+            Screen::Gallery => self
+                .card_order
+                .iter()
+                .copied()
+                .filter(|item| item.is_in_main(self.main_cards_mask))
+                .collect(),
+            Screen::Others => self
+                .card_order
+                .iter()
+                .copied()
+                .filter(|item| matches!(item, CardItem::Kind(k) if !k.is_in_main(self.main_cards_mask)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn hidden_kinds(&self) -> Vec<QrKind> {
+        self.card_order
+            .iter()
+            .filter_map(|item| match item {
+                CardItem::Kind(k) if !k.is_in_main(self.main_cards_mask) => Some(*k),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn compute_grid_slots(&self, cw: f32, ch: f32, items: &[CardItem]) -> Vec<(CardItem, RectF)> {
+        let dpi = self.dpi;
+        let s = move |px: f32| px * (dpi as f32 / 96.0);
+        let pad = s(22.0);
+        let header_h = s(58.0);
+        let top_area = header_h + s(76.0);
+        let grid_rc = RectF::new(pad, top_area, cw - pad, ch - s(24.0));
+        let cols = 4usize;
+        let rows = ((items.len().max(1) + cols - 1) / cols).max(2);
+        let gap = s(14.0);
+        let card_w = (grid_rc.width() - gap * (cols - 1) as f32) / cols as f32;
+        let card_h = ((grid_rc.height() - gap * (rows - 1) as f32) / rows as f32).min(s(172.0));
+
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, &item)| {
+                let c = i % cols;
+                let r = i / cols;
+                let x = grid_rc.left + (c as f32) * (card_w + gap);
+                let y = grid_rc.top + (r as f32) * (card_h + gap);
+                (item, RectF::xywh(x, y, card_w, card_h))
+            })
+            .collect()
+    }
+
     fn sync_layout(&mut self, sync_text: bool) {
+        self.sync_layout_anim(sync_text, true);
+    }
+
+    fn sync_layout_anim(&mut self, sync_text: bool, snap_anim: bool) {
         let mut client = RECT {
             left: 0,
             top: 0,
@@ -374,23 +489,17 @@ impl AppState {
 
         // Header right buttons
         let menu_w = s(86.0);
-        let hide_w = s(126.0);
         let btn_h = s(32.0);
         let btn_y = (header_h - btn_h) * 0.5;
         let menu_rc = RectF::xywh(cw - pad - menu_w, btn_y, menu_w, btn_h);
-        let hide_rc = RectF::xywh(menu_rc.left - s(8.0) - hide_w, btn_y, hide_w, btn_h);
         self.hit_rects.push(HitRect {
             id: HitId::HeaderMenu,
             rect: menu_rc,
         });
-        self.hit_rects.push(HitRect {
-            id: HitId::HeaderTrayHide,
-            rect: hide_rc,
-        });
 
         if get_available_update_version().is_some() {
             let upd_w = s(142.0);
-            let upd_rc = RectF::xywh(hide_rc.left - s(8.0) - upd_w, btn_y, upd_w, btn_h);
+            let upd_rc = RectF::xywh(menu_rc.left - s(8.0) - upd_w, btn_y, upd_w, btn_h);
             self.hit_rects.push(HitRect {
                 id: HitId::HeaderUpdatePill,
                 rect: upd_rc,
@@ -398,28 +507,214 @@ impl AppState {
         }
 
         match self.screen {
-            Screen::Gallery => {
+            Screen::Gallery | Screen::Others => {
                 self.hide_all_edits();
-                let top_area = header_h + s(76.0);
-                let grid_rc = RectF::new(pad, top_area, cw - pad, ch - s(24.0));
-                let cols = 4usize;
-                let rows = 3usize;
-                let gap = s(14.0);
-                let card_w = (grid_rc.width() - gap * (cols - 1) as f32) / cols as f32;
-                let card_h = (grid_rc.height() - gap * (rows - 1) as f32) / rows as f32;
-
-                for (i, _) in QrKind::ALL.iter().enumerate() {
-                    let c = i % cols;
-                    let r = i / cols;
-                    let x = grid_rc.left + (c as f32) * (card_w + gap);
-                    let y = grid_rc.top + (r as f32) * (card_h + gap);
+                if self.screen == Screen::Others {
                     self.hit_rects.push(HitRect {
-                        id: HitId::GalleryCard(i),
-                        rect: RectF::xywh(x, y, card_w, card_h),
+                        id: HitId::HeaderBack,
+                        rect: RectF::xywh(pad, btn_y, s(90.0), btn_h),
+                    });
+                }
+
+                let visible = self.visible_cards(self.screen);
+                self.card_slots = self.compute_grid_slots(cw, ch, &visible);
+
+                let mut needs_anim = false;
+                if snap_anim {
+                    for &(item, rect) in &self.card_slots {
+                        self.card_anim_pos.insert(item, (rect.left, rect.top));
+                    }
+                    self.anim_active = false;
+                    unsafe {
+                        KillTimer(self.hwnd, TIMER_ANIM);
+                    }
+                } else {
+                    for &(item, rect) in &self.card_slots {
+                        let cur = self
+                            .card_anim_pos
+                            .entry(item)
+                            .or_insert((rect.left, rect.top));
+                        if (cur.0 - rect.left).abs() >= 0.5 || (cur.1 - rect.top).abs() >= 0.5 {
+                            needs_anim = true;
+                        }
+                    }
+                    if needs_anim && !self.anim_active {
+                        self.anim_active = true;
+                        unsafe {
+                            SetTimer(self.hwnd, TIMER_ANIM, 16, None);
+                        }
+                    }
+                }
+
+                // Push toggle buttons FIRST so they take hit-test priority over the card behind them
+                for &(item, slot) in &self.card_slots {
+                    if let CardItem::Kind(kind) = item {
+                        self.hit_rects.push(HitRect {
+                            id: HitId::ToggleCardVisibility(kind),
+                            rect: card_toggle_pill_rect(slot, dpi),
+                        });
+                    }
+                }
+                for &(item, slot) in &self.card_slots {
+                    self.hit_rects.push(HitRect {
+                        id: HitId::Card(item),
+                        rect: slot,
                     });
                 }
             }
+            Screen::Reader => {
+                self.drag_candidate = None;
+                self.active_drag = None;
+                self.anim_active = false;
+                unsafe {
+                    KillTimer(self.hwnd, TIMER_ANIM);
+                    for &h in &self.single_edits {
+                        if !h.is_null() {
+                            ShowWindow(h, SW_HIDE);
+                        }
+                    }
+                    if !self.multi_edit.is_null() {
+                        ShowWindow(self.multi_edit, SW_HIDE);
+                    }
+                }
+                self.active_fields.clear();
+                self.hwnd_to_target.clear();
+
+                let back_rc = RectF::xywh(pad, btn_y, s(90.0), btn_h);
+                self.hit_rects.push(HitRect {
+                    id: HitId::HeaderBack,
+                    rect: back_rc,
+                });
+
+                let body_top = header_h + s(14.0);
+                let body_bottom = ch - s(16.0);
+                let col_gap = s(16.0);
+                let avail_w = cw - pad * 2.0 - col_gap;
+                let left_w = (avail_w * 0.44).max(s(340.0));
+                let right_x = pad + left_w + col_gap;
+                let right_w = cw - pad - right_x;
+
+                let method_card = RectF::new(pad, body_top, pad + left_w, body_bottom);
+                let result_card = RectF::new(right_x, body_top, right_x + right_w, body_bottom);
+                self.reader_card_rect = result_card;
+
+                // 2 clickable options on the left: Selecionar Área & Abrir Arquivo
+                // (3rd card below is an informational Ctrl+V hint)
+                let opt_pad = s(16.0);
+                let opt_x = method_card.left + opt_pad;
+                let opt_w = method_card.width() - opt_pad * 2.0;
+                let opt_h = s(102.0);
+                let opt_gap = s(12.0);
+                let opt1_y = method_card.top + s(74.0);
+                self.hit_rects.push(HitRect {
+                    id: HitId::ReaderSelectArea,
+                    rect: RectF::xywh(opt_x, opt1_y, opt_w, opt_h),
+                });
+                self.hit_rects.push(HitRect {
+                    id: HitId::ReaderOpenFile,
+                    rect: RectF::xywh(opt_x, opt1_y + opt_h + opt_gap, opt_w, opt_h),
+                });
+
+                if self.reader_result.is_some() || self.reader_error.is_some() {
+                    self.hit_rects.push(HitRect {
+                        id: HitId::ReaderClear,
+                        rect: RectF::xywh(result_card.right - s(88.0), result_card.top + s(14.0), s(74.0), s(26.0)),
+                    });
+                }
+
+                if let Some(ref parsed) = self.reader_result {
+                    let edit_rc = RectF::new(
+                        result_card.left + s(16.0),
+                        result_card.top + s(86.0),
+                        result_card.right - s(16.0),
+                        result_card.bottom - s(76.0),
+                    );
+                    unsafe {
+                        if !self.reader_edit.is_null() {
+                            if sync_text {
+                                let normalized =
+                                    parsed.display_text().replace("\r\n", "\n").replace('\n', "\r\n");
+                                let wtext = to_wide(&normalized);
+                                SetWindowTextW(self.reader_edit, wtext.as_ptr());
+                            }
+                            SetWindowPos(
+                                self.reader_edit,
+                                null_mut(),
+                                edit_rc.left as i32,
+                                edit_rc.top as i32,
+                                edit_rc.width().max(20.0) as i32,
+                                edit_rc.height().max(20.0) as i32,
+                                SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                            ShowWindow(self.reader_edit, SW_SHOW);
+                        }
+                    }
+
+                    let act_y = result_card.bottom - s(54.0);
+                    let act_h = s(38.0);
+                    let act_pad = s(16.0);
+                    let act_gap = s(10.0);
+                    let total_w = result_card.width() - act_pad * 2.0;
+
+                    if parsed.primary_action_label().is_some() {
+                        let prim_w = (total_w * 0.44).max(s(145.0));
+                        let small_w = (total_w - prim_w - act_gap * 2.0) * 0.5;
+                        self.hit_rects.push(HitRect {
+                            id: HitId::ReaderPrimaryAction,
+                            rect: RectF::xywh(result_card.left + act_pad, act_y, prim_w, act_h),
+                        });
+                        self.hit_rects.push(HitRect {
+                            id: HitId::ReaderCopy,
+                            rect: RectF::xywh(
+                                result_card.left + act_pad + prim_w + act_gap,
+                                act_y,
+                                small_w,
+                                act_h,
+                            ),
+                        });
+                        self.hit_rects.push(HitRect {
+                            id: HitId::ReaderSave,
+                            rect: RectF::xywh(
+                                result_card.left + act_pad + prim_w + act_gap * 2.0 + small_w,
+                                act_y,
+                                small_w,
+                                act_h,
+                            ),
+                        });
+                    } else {
+                        let btn_w = (total_w - act_gap) * 0.5;
+                        self.hit_rects.push(HitRect {
+                            id: HitId::ReaderCopy,
+                            rect: RectF::xywh(result_card.left + act_pad, act_y, btn_w, act_h),
+                        });
+                        self.hit_rects.push(HitRect {
+                            id: HitId::ReaderSave,
+                            rect: RectF::xywh(
+                                result_card.left + act_pad + btn_w + act_gap,
+                                act_y,
+                                btn_w,
+                                act_h,
+                            ),
+                        });
+                    }
+                } else {
+                    unsafe {
+                        if !self.reader_edit.is_null() {
+                            ShowWindow(self.reader_edit, SW_HIDE);
+                        }
+                    }
+                }
+            }
             Screen::Editor(kind) => {
+                self.drag_candidate = None;
+                self.active_drag = None;
+                self.anim_active = false;
+                unsafe {
+                    KillTimer(self.hwnd, TIMER_ANIM);
+                    if !self.reader_edit.is_null() {
+                        ShowWindow(self.reader_edit, SW_HIDE);
+                    }
+                }
                 // Header back button
                 let back_rc = RectF::xywh(pad, btn_y, s(90.0), btn_h);
                 self.hit_rects.push(HitRect {
@@ -710,6 +1005,35 @@ impl AppState {
             }
         }
         None
+    }
+}
+
+fn card_toggle_pill_rect(card_rc: RectF, dpi: i32) -> RectF {
+    let s = |px: f32| px * (dpi as f32 / 96.0);
+    RectF::xywh(
+        card_rc.right - s(12.0) - s(20.0),
+        card_rc.top + s(14.0),
+        s(20.0),
+        s(20.0),
+    )
+}
+
+fn apply_decoded_qr(state: &mut AppState, result: Result<String, String>, source_hint: &str) {
+    state.reader_source_hint = source_hint.to_string();
+    match result {
+        Ok(raw) => {
+            let parsed = qr_read::parse_qr_content(&raw);
+            state.reader_result = Some(parsed);
+            state.reader_error = None;
+            state.sync_layout(true);
+            state.show_toast("QR Code decodificado com sucesso!", false);
+        }
+        Err(err) => {
+            state.reader_result = None;
+            state.reader_error = Some(err.clone());
+            state.sync_layout(true);
+            state.show_toast(err, true);
+        }
     }
 }
 
@@ -1224,6 +1548,22 @@ pub fn create_main_window(tray_hwnd: HWND, start_hidden: bool) -> HWND {
             0,
             font_name.as_ptr(),
         );
+        let reader_font = CreateFontW(
+            -si(13),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            5,
+            0,
+            font_name.as_ptr(),
+        );
         let empty_w = to_wide("");
         let margin_px = si(4) as usize;
 
@@ -1283,10 +1623,49 @@ pub fn create_main_window(tray_hwnd: HWND, start_hidden: bool) -> HWND {
             );
         }
 
+        let reader_edit = CreateWindowExW(
+            0,
+            edit_class.as_ptr(),
+            empty_w.as_ptr(),
+            WS_CHILD
+                | WS_VSCROLL
+                | (ES_MULTILINE as u32)
+                | (ES_AUTOVSCROLL as u32)
+                | (ES_READONLY as u32),
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            IDC_READER_EDIT as _,
+            hinstance,
+            null(),
+        );
+        if !reader_edit.is_null() {
+            SendMessageW(reader_edit, WM_SETFONT, reader_font as WPARAM, 1);
+            SendMessageW(
+                reader_edit,
+                EM_SETMARGINS,
+                EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                ((margin_px << 16) | margin_px) as LPARAM,
+            );
+        }
+
+        let main_cards_mask = updater::load_main_cards_mask();
+        let card_order = updater::load_card_order();
+
         let mut state = Box::new(AppState {
             tray_hwnd,
             hwnd,
             screen: Screen::Gallery,
+            return_screen: Screen::Gallery,
+            main_cards_mask,
+            card_order,
+            card_slots: Vec::new(),
+            card_anim_pos: HashMap::new(),
+            anim_active: false,
+            drag_candidate: None,
+            active_drag: None,
             form: FormData::default(),
             style: QrStyle::default(),
             svg_transparent_bg: false,
@@ -1294,8 +1673,13 @@ pub fn create_main_window(tray_hwnd: HWND, start_hidden: bool) -> HWND {
             preview_qr: None,
             preview_error: None,
             preview_empty_hint: None,
+            reader_result: None,
+            reader_source_hint: String::new(),
+            reader_error: None,
             single_edits,
             multi_edit,
+            reader_edit,
+            reader_card_rect: RectF::new(0.0, 0.0, 0.0, 0.0),
             active_fields: Vec::new(),
             hwnd_to_target: HashMap::new(),
             hit_rects: Vec::new(),
@@ -1308,6 +1692,7 @@ pub fn create_main_window(tray_hwnd: HWND, start_hidden: bool) -> HWND {
             dpi,
             input_brush: CreateSolidBrush(COLREF_INPUT_BG),
             edit_font,
+            reader_font,
             canvas,
         });
 
@@ -1406,14 +1791,51 @@ pub fn handle_escape_key(hwnd: HWND) -> bool {
             return false;
         }
         let state = &mut *ptr;
-        if matches!(state.screen, Screen::Editor(_)) {
-            state.screen = Screen::Gallery;
-            state.sync_layout(false);
-            state.regenerate_qr();
+        if let Some(drag) = state.active_drag.take() {
+            ReleaseCapture();
+            state.card_anim_pos.insert(drag.item, (drag.cur_x, drag.cur_y));
+            state.sync_layout_anim(false, false);
             InvalidateRect(hwnd, null(), 0);
             return true;
         }
-        false
+        match state.screen {
+            Screen::Editor(_) => {
+                state.screen = state.return_screen;
+                state.sync_layout(false);
+                InvalidateRect(hwnd, null(), 0);
+                true
+            }
+            Screen::Others | Screen::Reader => {
+                state.screen = Screen::Gallery;
+                state.sync_layout(false);
+                InvalidateRect(hwnd, null(), 0);
+                true
+            }
+            Screen::Gallery => false,
+        }
+    }
+}
+
+pub fn handle_ctrl_v(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+        if ptr.is_null() {
+            return false;
+        }
+        let state = &mut *ptr;
+        if state.screen != Screen::Reader {
+            return false;
+        }
+        let res = qr_read::read_clipboard_image_gray().and_then(|gray| {
+            qr_read::decode_qr_from_gray(&gray)
+                .ok_or_else(|| "Nenhum QR Code foi encontrado na imagem colada.".to_string())
+        });
+        apply_decoded_qr(state, res, "Colado da área de transferência (Ctrl+V)");
+        InvalidateRect(hwnd, null(), 0);
+        true
     }
 }
 
@@ -1449,9 +1871,26 @@ unsafe extern "system" fn main_wnd_proc(
                 if new_dpi >= 96 {
                     state.dpi = new_dpi;
                     DeleteObject(state.edit_font);
+                    DeleteObject(state.reader_font);
                     let font_name = to_wide("Segoe UI");
                     state.edit_font = CreateFontW(
                         -state.si(14),
+                        0,
+                        0,
+                        0,
+                        400,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        5,
+                        0,
+                        font_name.as_ptr(),
+                    );
+                    state.reader_font = CreateFontW(
+                        -state.si(13),
                         0,
                         0,
                         0,
@@ -1473,6 +1912,9 @@ unsafe extern "system" fn main_wnd_proc(
                     }
                     if !state.multi_edit.is_null() {
                         SendMessageW(state.multi_edit, WM_SETFONT, state.edit_font as WPARAM, 1);
+                    }
+                    if !state.reader_edit.is_null() {
+                        SendMessageW(state.reader_edit, WM_SETFONT, state.reader_font as WPARAM, 1);
                     }
                 }
                 let suggested = &*(lparam as *const RECT);
@@ -1505,19 +1947,25 @@ unsafe extern "system" fn main_wnd_proc(
             }
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER_TOAST_CLEAR);
+                KillTimer(hwnd, TIMER_ANIM);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let boxed = Box::from_raw(ptr);
                 DeleteObject(boxed.input_brush);
                 DeleteObject(boxed.edit_font);
+                DeleteObject(boxed.reader_font);
                 0
             }
-            WM_CTLCOLOREDIT => {
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 let hdc = wparam as HDC;
                 SetTextColor(hdc, COLREF_TEXT);
                 SetBkColor(hdc, COLREF_INPUT_BG);
                 state.input_brush as LRESULT
             }
             WM_SETCURSOR => {
+                if state.active_drag.is_some() {
+                    SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
+                    return 1;
+                }
                 if state.hovered.is_some() {
                     SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                     return 1;
@@ -1551,6 +1999,33 @@ unsafe extern "system" fn main_wnd_proc(
                     KillTimer(hwnd, TIMER_TOAST_CLEAR);
                     state.toast = None;
                     InvalidateRect(hwnd, null(), 0);
+                } else if wparam == TIMER_ANIM {
+                    let dragged_item = state.active_drag.map(|d| d.item);
+                    let mut still_moving = false;
+                    for &(item, target) in &state.card_slots {
+                        if Some(item) == dragged_item {
+                            continue;
+                        }
+                        let cur = state
+                            .card_anim_pos
+                            .entry(item)
+                            .or_insert((target.left, target.top));
+                        let dx = target.left - cur.0;
+                        let dy = target.top - cur.1;
+                        if dx.abs() > 0.6 || dy.abs() > 0.6 {
+                            cur.0 += dx * 0.28;
+                            cur.1 += dy * 0.28;
+                            still_moving = true;
+                        } else {
+                            cur.0 = target.left;
+                            cur.1 = target.top;
+                        }
+                    }
+                    if !still_moving && state.active_drag.is_none() {
+                        state.anim_active = false;
+                        KillTimer(hwnd, TIMER_ANIM);
+                    }
+                    InvalidateRect(hwnd, null(), 0);
                 }
                 0
             }
@@ -1566,6 +2041,52 @@ unsafe extern "system" fn main_wnd_proc(
                     state.tracking_mouse = true;
                 }
                 let (x, y) = lparam_xy(lparam);
+
+                if let Some(cand) = state.drag_candidate {
+                    if (x - cand.down_x).hypot(y - cand.down_y) > state.s(6.0) {
+                        state.drag_candidate = None;
+                        state.pressed = None;
+                        state.active_drag = Some(ActiveDrag {
+                            item: cand.item,
+                            cur_x: x - cand.offset_x,
+                            cur_y: y - cand.offset_y,
+                            offset_x: cand.offset_x,
+                            offset_y: cand.offset_y,
+                            w: cand.w,
+                            h: cand.h,
+                        });
+                        SetCapture(hwnd);
+                        SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
+                    }
+                }
+
+                if let Some(ref mut drag) = state.active_drag {
+                    drag.cur_x = x - drag.offset_x;
+                    drag.cur_y = y - drag.offset_y;
+                    let dragged_item = drag.item;
+                    let cx = drag.cur_x + drag.w * 0.5;
+                    let cy = drag.cur_y + drag.h * 0.5;
+
+                    let from_slot = state.card_slots.iter().position(|(it, _)| *it == dragged_item);
+                    let to_slot = state.card_slots.iter().position(|(_, rc)| rc.contains(cx, cy));
+                    if let (Some(from), Some(to)) = (from_slot, to_slot) {
+                        if from != to && state.card_slots[to].0 != CardItem::Others {
+                            let visible: Vec<CardItem> =
+                                state.card_slots.iter().map(|(it, _)| *it).collect();
+                            if CardItem::reorder_visible_item(
+                                &mut state.card_order,
+                                &visible,
+                                from,
+                                to,
+                            ) {
+                                state.sync_layout_anim(false, false);
+                            }
+                        }
+                    }
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+
                 let hit = state.hit_test(x, y);
                 if hit != state.hovered {
                     state.hovered = hit;
@@ -1575,7 +2096,9 @@ unsafe extern "system" fn main_wnd_proc(
             }
             WM_MOUSELEAVE => {
                 state.tracking_mouse = false;
-                if state.hovered.is_some() || state.pressed.is_some() {
+                if state.active_drag.is_none()
+                    && (state.hovered.is_some() || state.pressed.is_some())
+                {
                     state.hovered = None;
                     state.pressed = None;
                     InvalidateRect(hwnd, null(), 0);
@@ -1586,6 +2109,31 @@ unsafe extern "system" fn main_wnd_proc(
                 let (x, y) = lparam_xy(lparam);
                 let hit = state.hit_test(x, y);
                 state.pressed = hit;
+                state.drag_candidate = None;
+                if let Some(HitId::Card(item)) = hit {
+                    if item != CardItem::Others
+                        && matches!(state.screen, Screen::Gallery | Screen::Others)
+                    {
+                        if let Some((_, slot_rc)) =
+                            state.card_slots.iter().find(|(it, _)| *it == item)
+                        {
+                            let (ax, ay) = state
+                                .card_anim_pos
+                                .get(&item)
+                                .copied()
+                                .unwrap_or((slot_rc.left, slot_rc.top));
+                            state.drag_candidate = Some(DragCandidate {
+                                item,
+                                down_x: x,
+                                down_y: y,
+                                offset_x: x - ax,
+                                offset_y: y - ay,
+                                w: slot_rc.width(),
+                                h: slot_rc.height(),
+                            });
+                        }
+                    }
+                }
                 if hit.is_some() {
                     SetFocus(hwnd);
                 }
@@ -1594,6 +2142,17 @@ unsafe extern "system" fn main_wnd_proc(
             }
             WM_LBUTTONUP => {
                 let (x, y) = lparam_xy(lparam);
+                state.drag_candidate = None;
+                if let Some(drag) = state.active_drag.take() {
+                    ReleaseCapture();
+                    state.card_anim_pos.insert(drag.item, (drag.cur_x, drag.cur_y));
+                    updater::save_card_order(&state.card_order);
+                    state.sync_layout_anim(false, false);
+                    state.hovered = state.hit_test(x, y);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+
                 let hit = state.hit_test(x, y);
                 let was_pressed = state.pressed.take();
                 if let Some(id) = hit {
@@ -1602,6 +2161,16 @@ unsafe extern "system" fn main_wnd_proc(
                     }
                 }
                 InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_CAPTURECHANGED => {
+                state.drag_candidate = None;
+                if let Some(drag) = state.active_drag.take() {
+                    state.card_anim_pos.insert(drag.item, (drag.cur_x, drag.cur_y));
+                    updater::save_card_order(&state.card_order);
+                    state.sync_layout_anim(false, false);
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 0
             }
             WM_PAINT => {
@@ -1629,9 +2198,11 @@ unsafe extern "system" fn main_wnd_proc(
 fn handle_click(state: &mut AppState, id: HitId) {
     match id {
         HitId::HeaderBack => {
-            state.screen = Screen::Gallery;
+            state.screen = match state.screen {
+                Screen::Editor(_) => state.return_screen,
+                Screen::Others | Screen::Reader | Screen::Gallery => Screen::Gallery,
+            };
             state.sync_layout(false);
-            state.regenerate_qr();
         }
         HitId::HeaderUpdatePill => unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
@@ -1641,10 +2212,6 @@ fn handle_click(state: &mut AppState, id: HitId) {
                 0,
             );
         },
-        HitId::HeaderTrayHide => {
-            hide_main_window(state.hwnd);
-            tray::notify_minimized_to_tray();
-        }
         HitId::HeaderMenu => {
             if let Some(hr) = state.hit_rects.iter().find(|h| h.id == HitId::HeaderMenu) {
                 let mut pt = POINT {
@@ -1658,8 +2225,32 @@ fn handle_click(state: &mut AppState, id: HitId) {
                 state.sync_layout(false);
             }
         }
-        HitId::GalleryCard(idx) => {
-            if let Some(&kind) = QrKind::ALL.get(idx) {
+        HitId::ToggleCardVisibility(kind) => {
+            if kind.is_in_main(state.main_cards_mask) {
+                state.main_cards_mask &= !kind.bit_mask();
+                state.show_toast(format!("{} movido para Outros.", kind.title()), false);
+            } else {
+                state.main_cards_mask |= kind.bit_mask();
+                state.show_toast(format!("{} exibido na tela principal.", kind.title()), false);
+            }
+            updater::save_main_cards_mask(state.main_cards_mask);
+            state.sync_layout_anim(false, false);
+        }
+        HitId::Card(item) => match item {
+            CardItem::Reader => {
+                state.screen = Screen::Reader;
+                state.sync_layout(true);
+            }
+            CardItem::Others => {
+                state.screen = Screen::Others;
+                state.sync_layout(false);
+            }
+            CardItem::Kind(kind) => {
+                state.return_screen = if state.screen == Screen::Others {
+                    Screen::Others
+                } else {
+                    Screen::Gallery
+                };
                 state.screen = Screen::Editor(kind);
                 state.sync_layout(true);
                 state.regenerate_qr();
@@ -1669,6 +2260,118 @@ fn handle_click(state: &mut AppState, id: HitId) {
                     }
                 }
             }
+        },
+        HitId::ReaderSelectArea => {
+            unsafe {
+                ShowWindow(state.hwnd, SW_HIDE);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(140));
+            let captured = capture::select_screen_region();
+            unsafe {
+                ShowWindow(state.hwnd, SW_SHOW);
+                SetForegroundWindow(state.hwnd);
+            }
+            if let Some(gray) = captured {
+                let res = qr_read::decode_qr_from_gray(&gray)
+                    .ok_or_else(|| "Nenhum QR Code foi encontrado na área selecionada.".to_string());
+                apply_decoded_qr(state, res, "Captura de área da tela");
+            }
+        }
+        HitId::ReaderOpenFile => {
+            if let Some(path) = open_image_file_dialog(state.hwnd) {
+                let fname = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("imagem")
+                    .to_string();
+                let res = qr_read::decode_qr_from_image_file(&path);
+                apply_decoded_qr(state, res, &format!("Arquivo: {fname}"));
+            }
+        }
+        HitId::ReaderPrimaryAction => {
+            if let Some(ref parsed) = state.reader_result {
+                match qr_read::perform_primary_action(state.hwnd, parsed) {
+                    Ok(Some(msg)) => state.show_toast(msg, false),
+                    Ok(None) => {}
+                    Err(e) => state.show_toast(e, true),
+                }
+            }
+        }
+        HitId::ReaderCopy => {
+            if let Some(ref parsed) = state.reader_result {
+                let mut selected_text: Option<String> = None;
+                if !state.reader_edit.is_null() {
+                    let mut sel_start: u32 = 0;
+                    let mut sel_end: u32 = 0;
+                    unsafe {
+                        SendMessageW(
+                            state.reader_edit,
+                            EM_GETSEL,
+                            &mut sel_start as *mut u32 as WPARAM,
+                            &mut sel_end as *mut u32 as LPARAM,
+                        );
+                        if sel_end > sel_start {
+                            let len = GetWindowTextLengthW(state.reader_edit);
+                            if len > 0 {
+                                let mut buf = vec![0u16; (len + 1) as usize];
+                                let copied = GetWindowTextW(
+                                    state.reader_edit,
+                                    buf.as_mut_ptr(),
+                                    buf.len() as i32,
+                                ) as usize;
+                                let s = (sel_start as usize).min(copied);
+                                let e = (sel_end as usize).min(copied);
+                                if e > s {
+                                    selected_text = Some(
+                                        String::from_utf16_lossy(&buf[s..e]).replace("\r\n", "\n"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                let to_copy = selected_text
+                    .as_deref()
+                    .unwrap_or_else(|| parsed.default_copy_text());
+                match copy_text_to_clipboard(to_copy) {
+                    Ok(()) => state.show_toast(
+                        if selected_text.is_some() {
+                            "Trecho selecionado copiado!"
+                        } else {
+                            "Conteúdo copiado para a área de transferência!"
+                        },
+                        false,
+                    ),
+                    Err(e) => state.show_toast(e, true),
+                }
+            }
+        }
+        HitId::ReaderSave => {
+            if let Some(ref parsed) = state.reader_result {
+                if let Some(path) = save_text_file_dialog(state.hwnd, "qrcode-lido.txt") {
+                    let content = if matches!(parsed, ParsedQrContent::Wifi(_)) {
+                        parsed.display_text()
+                    } else {
+                        parsed.raw_text().to_string()
+                    };
+                    match std::fs::write(&path, content.as_bytes()) {
+                        Ok(()) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("arquivo");
+                            state.show_toast(format!("Conteúdo salvo: {name}"), false);
+                        }
+                        Err(e) => state.show_toast(format!("Falha ao salvar: {e}"), true),
+                    }
+                }
+            }
+        }
+        HitId::ReaderClear => {
+            state.reader_result = None;
+            state.reader_error = None;
+            state.reader_source_hint.clear();
+            state.sync_layout(true);
         }
         HitId::ClearForm => {
             if let Screen::Editor(kind) = state.screen {
@@ -1751,7 +2454,7 @@ fn handle_click(state: &mut AppState, id: HitId) {
         HitId::ExportSvg => {
             let stem = match state.screen {
                 Screen::Editor(k) => k.default_file_stem(),
-                Screen::Gallery => "qrcode",
+                _ => "qrcode",
             };
             if let Some(ref qr) = state.preview_qr {
                 match export::save_svg_with_dialog(state.hwnd, qr, stem, state.svg_transparent_bg) {
@@ -1767,7 +2470,7 @@ fn handle_click(state: &mut AppState, id: HitId) {
         HitId::ExportPng => {
             let stem = match state.screen {
                 Screen::Editor(k) => k.default_file_stem(),
-                Screen::Gallery => "qrcode",
+                _ => "qrcode",
             };
             if let Some(qr) = state.preview_qr.clone() {
                 if let Some(choice) =
@@ -1796,7 +2499,7 @@ fn handle_click(state: &mut AppState, id: HitId) {
         HitId::ExportJpg => {
             let stem = match state.screen {
                 Screen::Editor(k) => k.default_file_stem(),
-                Screen::Gallery => "qrcode",
+                _ => "qrcode",
             };
             if let Some(qr) = state.preview_qr.clone() {
                 if let Some(choice) =
@@ -1903,6 +2606,124 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                     false,
                 );
                 cursor_x += s(76.0);
+            }
+            Screen::Others => {
+                if let Some(back_hr) = state.hit_rects.iter().find(|hr| hr.id == HitId::HeaderBack) {
+                    let hov = state.hovered == Some(HitId::HeaderBack);
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        back_hr.rect,
+                        s(8.0),
+                        hex_color(if hov { C_SURFACE_HOVER } else { C_SURFACE }, 1.0),
+                        hex_color(C_BORDER_BRIGHT, 1.0),
+                        1.0,
+                    );
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "← Tipos",
+                        back_hr.rect,
+                        "Segoe UI",
+                        s(13.0),
+                        TextWeight::SemiBold,
+                        hex_color(C_TEXT, 1.0),
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                    cursor_x = back_hr.rect.right + s(12.0);
+                }
+
+                let badge_rc = RectF::xywh(cursor_x, (header_h - s(24.0)) * 0.5, s(74.0), s(24.0));
+                fill_round_rect(&rt, badge_rc, s(8.0), hex_color(C_MUTED, 1.0));
+                draw_text(
+                    &rt,
+                    &dwrite,
+                    "OUTROS",
+                    badge_rc,
+                    "Segoe UI",
+                    s(11.0),
+                    TextWeight::Bold,
+                    hex_color(0x0B1220, 1.0),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+                cursor_x = badge_rc.right + s(10.0);
+
+                draw_text(
+                    &rt,
+                    &dwrite,
+                    "Outros Tipos",
+                    RectF::xywh(cursor_x, 0.0, s(150.0), header_h),
+                    "Segoe UI",
+                    s(17.0),
+                    TextWeight::SemiBold,
+                    hex_color(C_TEXT, 1.0),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                cursor_x += s(126.0);
+            }
+            Screen::Reader => {
+                if let Some(back_hr) = state.hit_rects.iter().find(|hr| hr.id == HitId::HeaderBack) {
+                    let hov = state.hovered == Some(HitId::HeaderBack);
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        back_hr.rect,
+                        s(8.0),
+                        hex_color(if hov { C_SURFACE_HOVER } else { C_SURFACE }, 1.0),
+                        hex_color(C_BORDER_BRIGHT, 1.0),
+                        1.0,
+                    );
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "← Tipos",
+                        back_hr.rect,
+                        "Segoe UI",
+                        s(13.0),
+                        TextWeight::SemiBold,
+                        hex_color(C_TEXT, 1.0),
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                    cursor_x = back_hr.rect.right + s(12.0);
+                }
+
+                let badge_rc = RectF::xywh(cursor_x, (header_h - s(24.0)) * 0.5, s(74.0), s(24.0));
+                fill_round_rect(&rt, badge_rc, s(8.0), hex_color(C_PRIMARY, 1.0));
+                draw_text(
+                    &rt,
+                    &dwrite,
+                    "LEITOR",
+                    badge_rc,
+                    "Segoe UI",
+                    s(11.0),
+                    TextWeight::Bold,
+                    hex_color(0x0B1220, 1.0),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+                cursor_x = badge_rc.right + s(10.0);
+
+                draw_text(
+                    &rt,
+                    &dwrite,
+                    "Ler QR Code",
+                    RectF::xywh(cursor_x, 0.0, s(150.0), header_h),
+                    "Segoe UI",
+                    s(17.0),
+                    TextWeight::SemiBold,
+                    hex_color(C_TEXT, 1.0),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                cursor_x += s(126.0);
             }
             Screen::Editor(kind) => {
                 if let Some(back_hr) = state.hit_rects.iter().find(|hr| hr.id == HitId::HeaderBack) {
@@ -2025,31 +2846,6 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
             }
         }
 
-        if let Some(hr) = state.hit_rects.iter().find(|r| r.id == HitId::HeaderTrayHide) {
-            let hov = state.hovered == Some(HitId::HeaderTrayHide);
-            fill_and_stroke_round_rect(
-                &rt,
-                hr.rect,
-                s(8.0),
-                hex_color(if hov { C_SURFACE_HOVER } else { C_SURFACE }, 1.0),
-                hex_color(C_BORDER, 1.0),
-                1.0,
-            );
-            draw_text(
-                &rt,
-                &dwrite,
-                "Ir para bandeja",
-                hr.rect,
-                "Segoe UI",
-                s(12.0),
-                TextWeight::SemiBold,
-                hex_color(C_MUTED, 1.0),
-                TextAlign::Center,
-                true,
-                false,
-            );
-        }
-
         if let Some(hr) = state.hit_rects.iter().find(|r| r.id == HitId::HeaderMenu) {
             let hov = state.hovered == Some(HitId::HeaderMenu);
             fill_and_stroke_round_rect(
@@ -2077,14 +2873,25 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
 
         // Body content
         match state.screen {
-            Screen::Gallery => {
+            Screen::Gallery | Screen::Others => {
+                let (heading, sub) = if state.screen == Screen::Gallery {
+                    (
+                        "Escolha o tipo ou leia um QR Code",
+                        "Arraste os cards para reordenar ou passe o mouse para ocultar — tudo 100% offline.",
+                    )
+                } else {
+                    (
+                        "Outros tipos de QR Code",
+                        "Passe o mouse em um card para exibi-lo na tela principal ou arraste para reordenar.",
+                    )
+                };
                 draw_text(
                     &rt,
                     &dwrite,
-                    "Escolha o tipo de QR Code",
+                    heading,
                     RectF::new(pad, header_h + s(18.0), w - pad, header_h + s(48.0)),
                     "Segoe UI",
-                    s(23.0),
+                    s(22.0),
                     TextWeight::Bold,
                     hex_color(C_TEXT, 1.0),
                     TextAlign::Left,
@@ -2094,7 +2901,7 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                 draw_text(
                     &rt,
                     &dwrite,
-                    "Gere códigos SVG instantâneos no seu computador — sem envio de dados pela rede. Exporte em SVG, PNG, JPG ou copie direto.",
+                    sub,
                     RectF::new(pad, header_h + s(48.0), w - pad, header_h + s(70.0)),
                     "Segoe UI",
                     s(13.0),
@@ -2105,72 +2912,268 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                     false,
                 );
 
-                for (i, &kind) in QrKind::ALL.iter().enumerate() {
-                    let Some(hr) = state.hit_rects.iter().find(|r| r.id == HitId::GalleryCard(i)) else {
+                if state.card_slots.is_empty() && state.screen == Screen::Others {
+                    let empty_rc = RectF::new(pad, header_h + s(90.0), w - pad, h - s(36.0));
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        empty_rc,
+                        s(14.0),
+                        hex_color(C_SURFACE, 0.55),
+                        hex_color(C_BORDER, 0.7),
+                        1.0,
+                    );
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "Todos os tipos já estão visíveis na tela principal.\nUse Ocultar em qualquer card principal para movê-lo para cá.",
+                        empty_rc.inset(s(24.0), s(24.0)),
+                        "Segoe UI",
+                        s(14.0),
+                        TextWeight::Normal,
+                        hex_color(C_MUTED, 1.0),
+                        TextAlign::Center,
+                        true,
+                        true,
+                    );
+                } else {
+                    let hidden_list = state.hidden_kinds();
+                    let dragged_item = state.active_drag.map(|d| d.item);
+
+                    // Drop target outline under the dragged item's destination slot
+                    if let Some(d_item) = dragged_item {
+                        if let Some((_, target_rc)) =
+                            state.card_slots.iter().find(|(it, _)| *it == d_item)
+                        {
+                            fill_and_stroke_round_rect(
+                                &rt,
+                                *target_rc,
+                                s(13.0),
+                                hex_color(C_PRIMARY, 0.06),
+                                hex_color(C_PRIMARY_HOVER, 0.55),
+                                1.5,
+                            );
+                        }
+                    }
+
+                    // First pass: non-dragged cards at their animated positions
+                    for &(item, slot_rc) in &state.card_slots {
+                        if Some(item) == dragged_item {
+                            continue;
+                        }
+                        let (ax, ay) = state
+                            .card_anim_pos
+                            .get(&item)
+                            .copied()
+                            .unwrap_or((slot_rc.left, slot_rc.top));
+                        let rc = RectF::xywh(ax, ay, slot_rc.width(), slot_rc.height());
+                        draw_single_gallery_card(
+                            &rt,
+                            &dwrite,
+                            state,
+                            item,
+                            rc,
+                            &hidden_list,
+                            false,
+                        );
+                    }
+
+                    // Second pass: dragged card drawn on top with lifted shadow
+                    if let Some(drag) = state.active_drag {
+                        let rc = RectF::xywh(drag.cur_x, drag.cur_y, drag.w, drag.h);
+                        let shadow = RectF::xywh(
+                            rc.left + s(4.0),
+                            rc.top + s(8.0),
+                            rc.width(),
+                            rc.height(),
+                        );
+                        fill_round_rect(&rt, shadow, s(14.0), hex_color(0x000000, 0.42));
+                        draw_single_gallery_card(
+                            &rt,
+                            &dwrite,
+                            state,
+                            drag.item,
+                            rc,
+                            &hidden_list,
+                            true,
+                        );
+                    }
+
+                    // Floating tooltip on top when hovering the Ocultar / Exibir icon
+                    if state.active_drag.is_none() {
+                        if let Some(HitId::ToggleCardVisibility(kind)) = state.hovered {
+                            if let Some(btn_hr) = state
+                                .hit_rects
+                                .iter()
+                                .find(|r| r.id == HitId::ToggleCardVisibility(kind))
+                            {
+                                let in_main = kind.is_in_main(state.main_cards_mask);
+                                let tip_text = if in_main {
+                                    "Mover para Outros"
+                                } else {
+                                    "Exibir na lista principal"
+                                };
+                                let tip_w = s(if in_main { 144.0 } else { 166.0 });
+                                let tip_h = s(28.0);
+                                let raw_x = (btn_hr.rect.left + btn_hr.rect.right - tip_w) * 0.5;
+                                let tip_x = raw_x.clamp(pad, (w - pad - tip_w).max(pad));
+                                let above_y = btn_hr.rect.top - tip_h - s(6.0);
+                                let tip_y = if above_y >= header_h + s(4.0) {
+                                    above_y
+                                } else {
+                                    btn_hr.rect.bottom + s(6.0)
+                                };
+                                let tip_rc = RectF::xywh(tip_x, tip_y, tip_w, tip_h);
+                                let shadow_rc = RectF::xywh(tip_x + s(2.0), tip_y + s(3.0), tip_w, tip_h);
+                                fill_round_rect(&rt, shadow_rc, s(7.0), hex_color(0x000000, 0.45));
+                                fill_and_stroke_round_rect(
+                                    &rt,
+                                    tip_rc,
+                                    s(7.0),
+                                    hex_color(0x0B1220, 0.98),
+                                    hex_color(
+                                        if in_main { C_BORDER_BRIGHT } else { C_EMERALD_HOVER },
+                                        0.95,
+                                    ),
+                                    1.1,
+                                );
+                                draw_text(
+                                    &rt,
+                                    &dwrite,
+                                    tip_text,
+                                    tip_rc,
+                                    "Segoe UI",
+                                    s(11.0),
+                                    TextWeight::SemiBold,
+                                    hex_color(if in_main { C_TEXT } else { C_EMERALD_HOVER }, 1.0),
+                                    TextAlign::Center,
+                                    true,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Screen::Reader => {
+                let body_top = header_h + s(14.0);
+                let body_bottom = h - s(16.0);
+                let col_gap = s(16.0);
+                let avail_w = w - pad * 2.0 - col_gap;
+                let left_w = (avail_w * 0.44).max(s(340.0));
+                let right_x = pad + left_w + col_gap;
+                let right_w = w - pad - right_x;
+
+                let method_card = RectF::new(pad, body_top, pad + left_w, body_bottom);
+                let result_card = RectF::new(right_x, body_top, right_x + right_w, body_bottom);
+
+                // Left column: 2 visible options (Selecionar Área / Abrir Arquivo)
+                fill_and_stroke_round_rect(
+                    &rt,
+                    method_card,
+                    s(14.0),
+                    hex_color(C_SURFACE, 1.0),
+                    hex_color(C_BORDER, 1.0),
+                    1.0,
+                );
+                draw_text(
+                    &rt,
+                    &dwrite,
+                    "Como deseja ler o QR Code?",
+                    RectF::new(
+                        method_card.left + s(16.0),
+                        method_card.top + s(14.0),
+                        method_card.right - s(16.0),
+                        method_card.top + s(42.0),
+                    ),
+                    "Segoe UI",
+                    s(16.0),
+                    TextWeight::Bold,
+                    hex_color(C_TEXT, 1.0),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                draw_text(
+                    &rt,
+                    &dwrite,
+                    "Escolha capturar uma área da tela ou abrir uma imagem salva.",
+                    RectF::new(
+                        method_card.left + s(16.0),
+                        method_card.top + s(42.0),
+                        method_card.right - s(16.0),
+                        method_card.top + s(66.0),
+                    ),
+                    "Segoe UI",
+                    s(12.0),
+                    TextWeight::Normal,
+                    hex_color(C_MUTED, 1.0),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+
+                let reader_opts = [
+                    (
+                        HitId::ReaderSelectArea,
+                        "Selecionar Área",
+                        "Capture um trecho de qualquer monitor na tela",
+                        C_EMERALD,
+                        true,
+                    ),
+                    (
+                        HitId::ReaderOpenFile,
+                        "Abrir Arquivo",
+                        "Selecione uma imagem PNG, JPG, BMP, WebP ou GIF",
+                        C_PRIMARY,
+                        false,
+                    ),
+                ];
+
+                for (id, title, subtitle, accent_hex, is_area) in reader_opts {
+                    let Some(hr) = state.hit_rects.iter().find(|r| r.id == id) else {
                         continue;
                     };
                     let rc = hr.rect;
-                    let hov = state.hovered == Some(HitId::GalleryCard(i));
-                    let (ar, ag, ab) = kind.accent_rgb();
-                    let accent = rgb(ar, ag, ab);
-                    let border = if hov {
-                        accent
-                    } else {
-                        hex_color(C_BORDER, 1.0)
-                    };
-                    let fill = hex_color(if hov { C_SURFACE_HOVER } else { C_SURFACE }, 1.0);
+                    let hov = state.hovered == Some(id);
+                    let accent = hex_color(accent_hex, 1.0);
                     fill_and_stroke_round_rect(
                         &rt,
                         rc,
-                        s(13.0),
-                        fill,
-                        border,
-                        if hov { 1.6 } else { 1.0 },
+                        s(12.0),
+                        hex_color(if hov { C_SURFACE_HOVER } else { C_INPUT_BG }, 1.0),
+                        if hov { accent } else { hex_color(C_BORDER_BRIGHT, 1.0) },
+                        if hov { 1.6 } else { 1.1 },
                     );
 
-                    // Top row: icon container + format badge
-                    let icon_box = RectF::xywh(rc.left + s(14.0), rc.top + s(14.0), s(40.0), s(40.0));
+                    let ico_rc = RectF::xywh(
+                        rc.left + s(16.0),
+                        rc.top + (rc.height() - s(48.0)) * 0.5,
+                        s(48.0),
+                        s(48.0),
+                    );
                     fill_and_stroke_round_rect(
                         &rt,
-                        icon_box,
-                        s(10.0),
-                        crate::d2d_ui::rgba(ar, ag, ab, 0.14),
-                        crate::d2d_ui::rgba(ar, ag, ab, 0.35),
+                        ico_rc,
+                        s(11.0),
+                        hex_color(accent_hex, 0.16),
+                        hex_color(accent_hex, 0.42),
                         1.0,
                     );
-                    draw_card_icon(&rt, &dwrite, kind, icon_box, accent);
+                    if is_area {
+                        draw_area_capture_icon(&rt, ico_rc, accent);
+                    } else {
+                        draw_open_file_icon(&rt, ico_rc, accent);
+                    }
 
-                    let badge_w = s(64.0);
-                    let badge_rc = RectF::xywh(
-                        rc.right - s(14.0) - badge_w,
-                        rc.top + s(16.0),
-                        badge_w,
-                        s(20.0),
-                    );
-                    fill_round_rect(&rt, badge_rc, s(7.0), crate::d2d_ui::rgba(ar, ag, ab, 0.18));
+                    let txt_left = ico_rc.right + s(14.0);
                     draw_text(
                         &rt,
                         &dwrite,
-                        kind.badge(),
-                        badge_rc,
-                        "Segoe UI",
-                        s(10.0),
-                        TextWeight::Bold,
-                        accent,
-                        TextAlign::Center,
-                        true,
-                        false,
-                    );
-
-                    // Title & subtitle
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        kind.title(),
-                        RectF::new(rc.left + s(14.0), rc.top + s(66.0), rc.right - s(14.0), rc.top + s(90.0)),
+                        title,
+                        RectF::new(txt_left, rc.top + s(18.0), rc.right - s(16.0), rc.top + s(44.0)),
                         "Segoe UI",
                         s(16.0),
-                        TextWeight::SemiBold,
+                        TextWeight::Bold,
                         hex_color(C_TEXT, 1.0),
                         TextAlign::Left,
                         true,
@@ -2179,14 +3182,372 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                     draw_text(
                         &rt,
                         &dwrite,
-                        kind.subtitle(),
-                        RectF::new(rc.left + s(14.0), rc.top + s(90.0), rc.right - s(14.0), rc.bottom - s(12.0)),
+                        subtitle,
+                        RectF::new(txt_left, rc.top + s(44.0), rc.right - s(16.0), rc.bottom - s(14.0)),
                         "Segoe UI",
                         s(12.0),
                         TextWeight::Normal,
                         hex_color(C_MUTED, 1.0),
                         TextAlign::Left,
                         false,
+                        true,
+                    );
+                }
+
+                // 3rd "fake" (informational, non-clickable) option card: Ctrl+V hint
+                if let Some(open_hr) = state.hit_rects.iter().find(|r| r.id == HitId::ReaderOpenFile) {
+                    let hint_rc = RectF::xywh(
+                        open_hr.rect.left,
+                        open_hr.rect.bottom + s(12.0),
+                        open_hr.rect.width(),
+                        s(92.0),
+                    );
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        hint_rc,
+                        s(12.0),
+                        hex_color(C_INPUT_BG, 0.55),
+                        hex_color(C_BORDER, 0.75),
+                        1.0,
+                    );
+
+                    let ico_rc = RectF::xywh(
+                        hint_rc.left + s(16.0),
+                        hint_rc.top + (hint_rc.height() - s(46.0)) * 0.5,
+                        s(46.0),
+                        s(46.0),
+                    );
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        ico_rc,
+                        s(11.0),
+                        hex_color(C_MUTED, 0.12),
+                        hex_color(C_BORDER, 0.75),
+                        1.0,
+                    );
+                    draw_clipboard_icon(&rt, ico_rc, hex_color(C_MUTED, 0.9));
+
+                    let key_w = s(58.0);
+                    let key_rc = RectF::xywh(
+                        hint_rc.right - s(14.0) - key_w,
+                        hint_rc.top + s(14.0),
+                        key_w,
+                        s(22.0),
+                    );
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        key_rc,
+                        s(6.0),
+                        hex_color(C_SURFACE, 0.9),
+                        hex_color(C_BORDER_BRIGHT, 0.8),
+                        1.0,
+                    );
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "Ctrl+V",
+                        key_rc,
+                        "Segoe UI",
+                        s(10.5),
+                        TextWeight::Bold,
+                        hex_color(C_TEXT, 0.85),
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+
+                    let txt_left = ico_rc.right + s(14.0);
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "Colar da área de transferência",
+                        RectF::new(txt_left, hint_rc.top + s(14.0), key_rc.left - s(8.0), hint_rc.top + s(38.0)),
+                        "Segoe UI",
+                        s(14.5),
+                        TextWeight::SemiBold,
+                        hex_color(C_TEXT, 0.88),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "Já copiou um print ou imagem? Pressione Ctrl+V para ler na hora.",
+                        RectF::new(txt_left, hint_rc.top + s(40.0), hint_rc.right - s(16.0), hint_rc.bottom - s(12.0)),
+                        "Segoe UI",
+                        s(11.5),
+                        TextWeight::Normal,
+                        hex_color(C_MUTED, 0.9),
+                        TextAlign::Left,
+                        false,
+                        true,
+                    );
+                }
+
+                // Right column: decoded result + contextual actions
+                fill_and_stroke_round_rect(
+                    &rt,
+                    result_card,
+                    s(14.0),
+                    hex_color(C_SURFACE, 1.0),
+                    hex_color(C_BORDER, 1.0),
+                    1.0,
+                );
+
+                if let Some(clr) = state.hit_rects.iter().find(|r| r.id == HitId::ReaderClear) {
+                    let hov = state.hovered == Some(HitId::ReaderClear);
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        clr.rect,
+                        s(7.0),
+                        hex_color(if hov { C_SURFACE_HOVER } else { C_INPUT_BG }, 1.0),
+                        hex_color(C_BORDER, 1.0),
+                        1.0,
+                    );
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "Limpar",
+                        clr.rect,
+                        "Segoe UI",
+                        s(11.5),
+                        TextWeight::SemiBold,
+                        hex_color(C_MUTED, 1.0),
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                }
+
+                if let Some(ref parsed) = state.reader_result {
+                    let (badge_txt, badge_hex) = parsed.badge();
+                    let badge_rc = RectF::xywh(
+                        result_card.left + s(16.0),
+                        result_card.top + s(16.0),
+                        s(82.0),
+                        s(22.0),
+                    );
+                    fill_round_rect(&rt, badge_rc, s(7.0), hex_color(badge_hex, 0.22));
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        badge_txt,
+                        badge_rc,
+                        "Segoe UI",
+                        s(10.5),
+                        TextWeight::Bold,
+                        hex_color(badge_hex, 1.0),
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        &state.reader_source_hint,
+                        RectF::new(
+                            badge_rc.right + s(10.0),
+                            result_card.top + s(16.0),
+                            result_card.right - s(100.0),
+                            result_card.top + s(38.0),
+                        ),
+                        "Segoe UI",
+                        s(11.5),
+                        TextWeight::Normal,
+                        hex_color(C_MUTED, 1.0),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        &parsed.heading(),
+                        RectF::new(
+                            result_card.left + s(16.0),
+                            result_card.top + s(44.0),
+                            result_card.right - s(16.0),
+                            result_card.top + s(74.0),
+                        ),
+                        "Segoe UI",
+                        s(16.0),
+                        TextWeight::Bold,
+                        hex_color(C_TEXT, 1.0),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+
+                    let frame_rc = RectF::new(
+                        result_card.left + s(15.0),
+                        result_card.top + s(84.0),
+                        result_card.right - s(15.0),
+                        result_card.bottom - s(74.0),
+                    );
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        frame_rc,
+                        s(9.0),
+                        hex_color(C_INPUT_BG, 1.0),
+                        hex_color(C_BORDER_BRIGHT, 1.0),
+                        1.0,
+                    );
+
+                    if let Some(prim_label) = parsed.primary_action_label() {
+                        if let Some(hr) = state
+                            .hit_rects
+                            .iter()
+                            .find(|r| r.id == HitId::ReaderPrimaryAction)
+                        {
+                            let hov = state.hovered == Some(HitId::ReaderPrimaryAction);
+                            fill_and_stroke_round_rect(
+                                &rt,
+                                hr.rect,
+                                s(9.0),
+                                hex_color(if hov { C_EMERALD_HOVER } else { C_EMERALD }, 1.0),
+                                hex_color(C_EMERALD_HOVER, 1.0),
+                                1.1,
+                            );
+                            draw_text(
+                                &rt,
+                                &dwrite,
+                                prim_label,
+                                hr.rect,
+                                "Segoe UI",
+                                s(12.5),
+                                TextWeight::Bold,
+                                hex_color(0x0B1220, 1.0),
+                                TextAlign::Center,
+                                true,
+                                false,
+                            );
+                        }
+                    }
+
+                    if let Some(hr) = state.hit_rects.iter().find(|r| r.id == HitId::ReaderCopy) {
+                        let hov = state.hovered == Some(HitId::ReaderCopy);
+                        fill_and_stroke_round_rect(
+                            &rt,
+                            hr.rect,
+                            s(9.0),
+                            hex_color(if hov { C_PRIMARY_HOVER } else { C_PRIMARY }, 1.0),
+                            hex_color(C_PRIMARY_HOVER, 1.0),
+                            1.1,
+                        );
+                        draw_text(
+                            &rt,
+                            &dwrite,
+                            "Copiar",
+                            hr.rect,
+                            "Segoe UI",
+                            s(12.5),
+                            TextWeight::Bold,
+                            hex_color(0x0B1220, 1.0),
+                            TextAlign::Center,
+                            true,
+                            false,
+                        );
+                    }
+
+                    if let Some(hr) = state.hit_rects.iter().find(|r| r.id == HitId::ReaderSave) {
+                        let hov = state.hovered == Some(HitId::ReaderSave);
+                        fill_and_stroke_round_rect(
+                            &rt,
+                            hr.rect,
+                            s(9.0),
+                            hex_color(if hov { C_SURFACE_HOVER } else { C_INPUT_BG }, 1.0),
+                            hex_color(if hov { C_PRIMARY_HOVER } else { C_BORDER_BRIGHT }, 1.0),
+                            1.1,
+                        );
+                        draw_text(
+                            &rt,
+                            &dwrite,
+                            "Salvar",
+                            hr.rect,
+                            "Segoe UI",
+                            s(12.5),
+                            TextWeight::Bold,
+                            hex_color(C_TEXT, 1.0),
+                            TextAlign::Center,
+                            true,
+                            false,
+                        );
+                    }
+                } else if let Some(ref err) = state.reader_error {
+                    let box_rc = RectF::new(
+                        result_card.left + s(24.0),
+                        result_card.top + s(76.0),
+                        result_card.right - s(24.0),
+                        result_card.bottom - s(44.0),
+                    );
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        box_rc,
+                        s(12.0),
+                        hex_color(0x1E1014, 0.85),
+                        hex_color(C_DANGER, 0.6),
+                        1.1,
+                    );
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        err,
+                        box_rc.inset(s(20.0), s(20.0)),
+                        "Segoe UI",
+                        s(14.0),
+                        TextWeight::SemiBold,
+                        hex_color(C_DANGER, 1.0),
+                        TextAlign::Center,
+                        true,
+                        true,
+                    );
+                } else {
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "Conteúdo do QR Code",
+                        RectF::new(
+                            result_card.left + s(16.0),
+                            result_card.top + s(14.0),
+                            result_card.right - s(16.0),
+                            result_card.top + s(42.0),
+                        ),
+                        "Segoe UI",
+                        s(16.0),
+                        TextWeight::Bold,
+                        hex_color(C_TEXT, 1.0),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let empty_rc = RectF::new(
+                        result_card.left + s(18.0),
+                        result_card.top + s(64.0),
+                        result_card.right - s(18.0),
+                        result_card.bottom - s(24.0),
+                    );
+                    fill_and_stroke_round_rect(
+                        &rt,
+                        empty_rc,
+                        s(12.0),
+                        hex_color(C_INPUT_BG, 0.65),
+                        hex_color(C_BORDER, 0.65),
+                        1.0,
+                    );
+                    draw_text(
+                        &rt,
+                        &dwrite,
+                        "O conteúdo decodificado aparecerá aqui.\nLinks, telefones, Wi-Fi, contatos, eventos, PIX e outros formatos ganham ações diretas.",
+                        empty_rc.inset(s(24.0), s(24.0)),
+                        "Segoe UI",
+                        s(13.5),
+                        TextWeight::Normal,
+                        hex_color(C_MUTED, 1.0),
+                        TextAlign::Center,
+                        true,
                         true,
                     );
                 }
@@ -2614,6 +3975,184 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
         }
 
         state.canvas.end_frame(dest_hdc, cw, ch);
+    }
+}
+
+unsafe fn draw_single_gallery_card(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    dwrite: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    state: &AppState,
+    item: CardItem,
+    rc: RectF,
+    hidden_kinds: &[QrKind],
+    is_dragged: bool,
+) {
+    let s = |px: f32| state.s(px);
+    let card_hovered = !is_dragged
+        && state.active_drag.is_none()
+        && (state.hovered == Some(HitId::Card(item))
+            || matches!(item, CardItem::Kind(k) if state.hovered == Some(HitId::ToggleCardVisibility(k))));
+    let hov = is_dragged || card_hovered;
+
+    let (ar, ag, ab) = match item {
+        CardItem::Reader => (0x0E, 0xA5, 0xE9),
+        CardItem::Others => (0x94, 0xA3, 0xB8),
+        CardItem::Kind(kind) => kind.accent_rgb(),
+    };
+    let accent = rgb(ar, ag, ab);
+    let border = if is_dragged || hov {
+        accent
+    } else {
+        hex_color(C_BORDER, 1.0)
+    };
+    let fill = hex_color(
+        if is_dragged || hov {
+            C_SURFACE_HOVER
+        } else {
+            C_SURFACE
+        },
+        1.0,
+    );
+    unsafe {
+        fill_and_stroke_round_rect(
+            rt,
+            rc,
+            s(13.0),
+            fill,
+            border,
+            if is_dragged {
+                2.0
+            } else if hov {
+                1.6
+            } else {
+                1.0
+            },
+        );
+
+        // Top row: icon container + badge (+ Ocultar/Exibir pill for QrKind cards)
+        let icon_box = RectF::xywh(rc.left + s(14.0), rc.top + s(12.0), s(38.0), s(38.0));
+        fill_and_stroke_round_rect(
+            rt,
+            icon_box,
+            s(10.0),
+            crate::d2d_ui::rgba(ar, ag, ab, 0.14),
+            crate::d2d_ui::rgba(ar, ag, ab, 0.35),
+            1.0,
+        );
+        match item {
+            CardItem::Reader => draw_reader_icon(rt, icon_box, accent),
+            CardItem::Others => draw_others_icon(rt, icon_box, accent),
+            CardItem::Kind(kind) => draw_card_icon(rt, dwrite, kind, icon_box, accent),
+        }
+
+        let pill_rc = card_toggle_pill_rect(rc, state.dpi);
+        if card_hovered {
+            if let CardItem::Kind(kind) = item {
+                let toggle_hov = state.hovered == Some(HitId::ToggleCardVisibility(kind));
+                let in_main = kind.is_in_main(state.main_cards_mask);
+                let (p_fill, p_border, p_icon) = if in_main {
+                    (
+                        hex_color(if toggle_hov { C_BORDER } else { C_INPUT_BG }, 0.94),
+                        hex_color(if toggle_hov { C_BORDER_BRIGHT } else { C_BORDER }, 1.0),
+                        hex_color(if toggle_hov { C_TEXT } else { C_MUTED }, 1.0),
+                    )
+                } else {
+                    (
+                        hex_color(C_EMERALD, if toggle_hov { 0.30 } else { 0.16 }),
+                        hex_color(C_EMERALD_HOVER, if toggle_hov { 0.95 } else { 0.50 }),
+                        hex_color(C_EMERALD_HOVER, 1.0),
+                    )
+                };
+                fill_and_stroke_round_rect(rt, pill_rc, s(6.0), p_fill, p_border, 1.0);
+                draw_visibility_icon(rt, pill_rc, p_icon, !in_main);
+            }
+        }
+
+        let badge_text: String = match item {
+            CardItem::Reader => "LEITOR".into(),
+            CardItem::Others => format!("{} ITENS", hidden_kinds.len()),
+            CardItem::Kind(kind) => kind.badge().into(),
+        };
+        let badge_w = s(56.0);
+        let badge_right = if card_hovered && matches!(item, CardItem::Kind(_)) {
+            pill_rc.left - s(6.0)
+        } else {
+            rc.right - s(12.0)
+        };
+        let badge_rc = RectF::xywh(badge_right - badge_w, rc.top + s(14.0), badge_w, s(20.0));
+        fill_round_rect(rt, badge_rc, s(7.0), crate::d2d_ui::rgba(ar, ag, ab, 0.18));
+        draw_text(
+            rt,
+            dwrite,
+            &badge_text,
+            badge_rc,
+            "Segoe UI",
+            s(9.5),
+            TextWeight::Bold,
+            accent,
+            TextAlign::Center,
+            true,
+            false,
+        );
+
+        let (title, subtitle): (&str, String) = match item {
+            CardItem::Reader => (
+                "Ler QR Code",
+                "Capture da tela ou abra uma imagem".to_string(),
+            ),
+            CardItem::Others => {
+                let preview = if hidden_kinds.is_empty() {
+                    "Nenhum card oculto no momento".to_string()
+                } else {
+                    hidden_kinds
+                        .iter()
+                        .take(3)
+                        .map(|k| k.title())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                        + if hidden_kinds.len() > 3 { "..." } else { "" }
+                };
+                ("Outros", preview)
+            }
+            CardItem::Kind(kind) => (kind.title(), kind.subtitle().to_string()),
+        };
+
+        draw_text(
+            rt,
+            dwrite,
+            title,
+            RectF::new(
+                rc.left + s(14.0),
+                rc.top + s(58.0),
+                rc.right - s(14.0),
+                rc.top + s(82.0),
+            ),
+            "Segoe UI",
+            s(15.5),
+            TextWeight::SemiBold,
+            hex_color(C_TEXT, 1.0),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        draw_text(
+            rt,
+            dwrite,
+            &subtitle,
+            RectF::new(
+                rc.left + s(14.0),
+                rc.top + s(82.0),
+                rc.right - s(14.0),
+                rc.bottom - s(10.0),
+            ),
+            "Segoe UI",
+            s(11.5),
+            TextWeight::Normal,
+            hex_color(C_MUTED, 1.0),
+            TextAlign::Left,
+            false,
+            true,
+        );
     }
 }
 

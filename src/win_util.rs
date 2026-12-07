@@ -3,7 +3,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{HWND, MAX_PATH};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -17,8 +17,7 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::Dialogs::{
-    CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, GetSaveFileNameW, OFN_EXPLORER,
-    OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -125,40 +124,145 @@ pub fn open_url(url: &str) {
     }
 }
 
-pub fn save_text_file_dialog(owner: HWND, default_name: &str) -> Option<PathBuf> {
-    let filter: Vec<u16> = "Arquivo de texto (*.txt)\0*.txt\0Todos os arquivos (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
-    let title = to_wide("Salvar conteúdo como...");
-    let def_ext = to_wide("txt");
+/// Modern COM `IFileSaveDialog` (Vista+/Win10/Win11) — fully compatible with OneDrive,
+/// Google Drive, and other cloud-synced folders where legacy `GetSaveFileNameW` fails.
+pub fn modern_save_file_dialog(
+    owner: HWND,
+    title: &str,
+    default_name: &str,
+    default_ext: &str,
+    filters: &[(&str, &str)],
+) -> Option<PathBuf> {
+    use windows::Win32::Foundation::HWND as WinHwnd;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
+        FOS_PATHMUSTEXIST, FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HSTRING, PCWSTR};
 
-    let mut file_buf = vec![0u16; MAX_PATH as usize * 4];
-    let default_w = to_wide(default_name);
-    let copy_len = default_w.len().min(file_buf.len());
-    file_buf[..copy_len].copy_from_slice(&default_w[..copy_len]);
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
 
-    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    ofn.hwndOwner = owner;
-    ofn.lpstrFilter = filter.as_ptr();
-    ofn.nFilterIndex = 1;
-    ofn.lpstrFile = file_buf.as_mut_ptr();
-    ofn.nMaxFile = file_buf.len() as u32;
-    ofn.lpstrTitle = title.as_ptr();
-    ofn.lpstrDefExt = def_ext.as_ptr();
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
+        if let Ok(mut opts) = dialog.GetOptions() {
+            opts |= FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM;
+            opts.0 &= !(FOS_FILEMUSTEXIST.0 | FOS_PATHMUSTEXIST.0);
+            let _ = dialog.SetOptions(opts);
+        }
 
-    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
-    if ok != 0 {
-        let len = file_buf
+        let _ = dialog.SetTitle(&HSTRING::from(title));
+        let _ = dialog.SetFileName(&HSTRING::from(default_name));
+        let _ = dialog.SetDefaultExtension(&HSTRING::from(default_ext));
+
+        // Keep wide strings alive across SetFileTypes + Show
+        let wide_pairs: Vec<(Vec<u16>, Vec<u16>)> = filters
             .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(file_buf.len());
-        let path = String::from_utf16_lossy(&file_buf[..len]);
-        Some(PathBuf::from(path))
-    } else {
-        None
+            .map(|(name, spec)| (to_wide(name), to_wide(spec)))
+            .collect();
+        let specs: Vec<COMDLG_FILTERSPEC> = wide_pairs
+            .iter()
+            .map(|(n, s)| COMDLG_FILTERSPEC {
+                pszName: PCWSTR(n.as_ptr()),
+                pszSpec: PCWSTR(s.as_ptr()),
+            })
+            .collect();
+        if !specs.is_empty() {
+            let _ = dialog.SetFileTypes(&specs);
+            let _ = dialog.SetFileTypeIndex(1);
+        }
+
+        dialog.Show(WinHwnd(owner)).ok()?;
+
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path_str = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0 as *const _));
+
+        path_str.map(PathBuf::from)
     }
+}
+
+/// Modern COM `IFileOpenDialog` (Vista+/Win10/Win11) — compatible with OneDrive and cloud folders.
+pub fn modern_open_file_dialog(
+    owner: HWND,
+    title: &str,
+    filters: &[(&str, &str)],
+) -> Option<PathBuf> {
+    use windows::Win32::Foundation::HWND as WinHwnd;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FileOpenDialog,
+        IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+
+        if let Ok(mut opts) = dialog.GetOptions() {
+            opts |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR;
+            opts.0 &= !FOS_PATHMUSTEXIST.0;
+            let _ = dialog.SetOptions(opts);
+        }
+
+        let _ = dialog.SetTitle(&HSTRING::from(title));
+
+        let wide_pairs: Vec<(Vec<u16>, Vec<u16>)> = filters
+            .iter()
+            .map(|(name, spec)| (to_wide(name), to_wide(spec)))
+            .collect();
+        let specs: Vec<COMDLG_FILTERSPEC> = wide_pairs
+            .iter()
+            .map(|(n, s)| COMDLG_FILTERSPEC {
+                pszName: PCWSTR(n.as_ptr()),
+                pszSpec: PCWSTR(s.as_ptr()),
+            })
+            .collect();
+        if !specs.is_empty() {
+            let _ = dialog.SetFileTypes(&specs);
+            let _ = dialog.SetFileTypeIndex(1);
+        }
+
+        dialog.Show(WinHwnd(owner)).ok()?;
+
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path_str = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0 as *const _));
+
+        path_str.map(PathBuf::from)
+    }
+}
+
+pub fn open_image_file_dialog(owner: HWND) -> Option<PathBuf> {
+    modern_open_file_dialog(
+        owner,
+        "Selecionar imagem com QR Code",
+        &[
+            (
+                "Imagens (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)",
+                "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif",
+            ),
+            ("Todos os arquivos (*.*)", "*.*"),
+        ],
+    )
+}
+
+pub fn save_text_file_dialog(owner: HWND, default_name: &str) -> Option<PathBuf> {
+    modern_save_file_dialog(
+        owner,
+        "Salvar conteúdo como...",
+        default_name,
+        "txt",
+        &[
+            ("Arquivo de texto (*.txt)", "*.txt"),
+            ("Todos os arquivos (*.*)", "*.*"),
+        ],
+    )
 }
 
 /// Opens the native Windows color picker dialog (`ChooseColorW`).

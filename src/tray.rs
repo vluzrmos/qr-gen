@@ -36,8 +36,7 @@ const TRAY_UID: u32 = 1;
 
 const TIMER_UPDATE_CHECK: usize = 1;
 const TIMER_INITIAL_CHECK: usize = 2;
-const UPDATE_INTERVAL_MS: u32 = 5 * 60 * 1000;
-const INITIAL_CHECK_DELAY_MS: u32 = 15 * 1000;
+const UPDATE_POLL_TICK_MS: u32 = 60 * 60 * 1000;
 
 pub const IDM_OPEN_APP: usize = 1001;
 pub const IDM_HIDE_TO_TRAY: usize = 1002;
@@ -59,7 +58,6 @@ static TRAY_HWND_RAW: AtomicIsize = AtomicIsize::new(0);
 static MAIN_HWND_RAW: AtomicIsize = AtomicIsize::new(0);
 
 static UPDATE_AVAILABLE: Mutex<Option<UpdateInfo>> = Mutex::new(None);
-static CACHED_ETAG: Mutex<Option<String>> = Mutex::new(None);
 static PENDING_CHECK_OUTCOME: Mutex<Option<CheckOutcome>> = Mutex::new(None);
 
 static mut TASKBAR_CREATED_MSG: u32 = 0;
@@ -177,8 +175,9 @@ pub fn run_app(start_in_tray: bool) {
         START_WITH_WINDOWS.store(updater::is_start_with_windows_enabled(), Ordering::SeqCst);
 
         if auto_enabled {
-            SetTimer(tray_hwnd, TIMER_UPDATE_CHECK, UPDATE_INTERVAL_MS, None);
-            SetTimer(tray_hwnd, TIMER_INITIAL_CHECK, INITIAL_CHECK_DELAY_MS, None);
+            let initial_delay = updater::startup_check_delay_ms(std::process::id());
+            SetTimer(tray_hwnd, TIMER_UPDATE_CHECK, UPDATE_POLL_TICK_MS, None);
+            SetTimer(tray_hwnd, TIMER_INITIAL_CHECK, initial_delay, None);
         }
 
         let main_hwnd = app_window::create_main_window(tray_hwnd, start_in_tray);
@@ -201,6 +200,12 @@ pub fn run_app(start_in_tray: bool) {
                     {
                         SendMessageW(msg.hwnd, EM_SETSEL, 0, -1);
                         continue;
+                    } else if vk == b'V' as u16
+                        && (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0
+                    {
+                        if app_window::handle_ctrl_v(main_hwnd) {
+                            continue;
+                        }
                     } else if vk == VK_ESCAPE {
                         if app_window::handle_escape_key(main_hwnd) {
                             continue;
@@ -417,6 +422,10 @@ pub fn show_app_menu(tray_hwnd: HWND, anchor_x: i32, anchor_y: i32, from_window:
 }
 
 fn spawn_background_update_check(hwnd: HWND) {
+    if !updater::is_scheduled_check_due() {
+        return;
+    }
+
     if UPDATE_CHECK_IN_FLIGHT
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -425,10 +434,9 @@ fn spawn_background_update_check(hwnd: HWND) {
     }
 
     let hwnd_raw = hwnd as isize;
-    let etag = CACHED_ETAG.lock().ok().and_then(|g| g.clone());
 
     std::thread::spawn(move || {
-        let outcome = updater::check_for_update(etag.as_deref());
+        let outcome = updater::check_for_update(false);
         if let Ok(mut pending) = PENDING_CHECK_OUTCOME.lock() {
             *pending = Some(outcome);
         }
@@ -449,13 +457,7 @@ fn handle_background_update_result(hwnd: HWND) {
     };
 
     match outcome {
-        CheckOutcome::UpdateAvailable { info, etag } => {
-            if let Some(et) = etag {
-                if let Ok(mut guard) = CACHED_ETAG.lock() {
-                    *guard = Some(et);
-                }
-            }
-
+        CheckOutcome::UpdateAvailable { info } => {
             let is_new = UPDATE_AVAILABLE
                 .lock()
                 .ok()
@@ -483,14 +485,7 @@ fn handle_background_update_result(hwnd: HWND) {
                 );
             }
         }
-        CheckOutcome::UpToDate { etag } => {
-            if let Some(et) = etag {
-                if let Ok(mut guard) = CACHED_ETAG.lock() {
-                    *guard = Some(et);
-                }
-            }
-        }
-        CheckOutcome::NotModified | CheckOutcome::Error(_) => {}
+        CheckOutcome::UpToDate | CheckOutcome::Skipped | CheckOutcome::Error(_) => {}
     }
 }
 
@@ -538,7 +533,7 @@ fn handle_about_dialog() {
         "Portátil"
     };
     let auto_status = if AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
-        "Ativada (a cada 5 min)"
+        "Ativada (a cada 12 horas)"
     } else {
         "Desativada (100% offline)"
     };
@@ -572,11 +567,11 @@ fn handle_toggle_auto_update(hwnd: HWND) {
 
     unsafe {
         if next {
-            SetTimer(hwnd, TIMER_UPDATE_CHECK, UPDATE_INTERVAL_MS, None);
+            SetTimer(hwnd, TIMER_UPDATE_CHECK, UPDATE_POLL_TICK_MS, None);
             show_balloon(
                 hwnd,
                 "Atualizações automáticas ativadas",
-                "O QR Gen verificará novas versões no GitHub a cada 5 minutos.",
+                "O QR Gen verificará novas versões no GitHub a cada 12 horas.",
             );
             spawn_background_update_check(hwnd);
         } else {

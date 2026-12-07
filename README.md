@@ -18,6 +18,13 @@ Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (~587 KB de ex
 
 ## Recursos
 
+- **Leitura de QR Code (`Ler QR Code`):**
+  - Tela dedicada com opções de **Selecionar Área** (captura multi-monitor da tela com arraste), **Abrir Arquivo** (`PNG`, `JPG`, `BMP`, `WebP`, `GIF`) e card informativo indicando colagem direta da área de transferência via **`Ctrl+V`**.
+  - Exibe o conteúdo decodificado com opções de **Copiar** (inclusive trecho selecionado), **Salvar** em texto e ações inteligentes diretas conforme o formato detectado: **Links** (*Abrir no navegador*), **Telefone** (*Ligar*), **Wi-Fi** (*Adicionar Wi-Fi* direto no Windows), **E-mail**, **SMS**, **Mapa/GPS**, **Contato (`.vcf`)**, **Evento (`.ics`)** e **PIX**.
+- **Galeria personalizável com card `Outros` fixo e reordenação animada:**
+  - Tela inicial com os cards principais (**Ler QR Code**, **URL / Link**, **Wi-Fi**, **Contato**, **Texto**, **PIX**, **WhatsApp** e **Outros** fixo ao final).
+  - **E-mail**, **Telefone**, **SMS**, **Localização**, **Evento** e **2FA / TOTP** ficam organizados em **Outros** — passe o mouse sobre qualquer card para revelar o ícone com tooltip explicativo (**Mover para Outros** / **Exibir na lista principal**).
+  - **Arraste e solte para reordenar:** segure e arraste os cards (mantendo **Outros** sempre ao final) com animação fluida de movimento e salvamento automático da ordem e visibilidade.
 - **Galeria com 12 tipos de QR Code em cards:**
   - **URL / Link (`HTTPS`)**: prefixo `https://` automático quando omitido.
   - **Wi-Fi (`WIFI`)**: SSID, senha (com mostrar/ocultar), segurança (`WPA/WPA2`, `WPA3`, `WEP`, `Aberta`) e rede oculta.
@@ -34,6 +41,7 @@ Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (~587 KB de ex
 - **Prévia vetorial ao vivo (estilo SVG):**
   - Renderização instantânea em Direct2D sem frestas subpixel, acompanhada de nível de correção (`L`, `M`, `Q`, `H`), margem configurável (`2`, `4`, `6` módulos), seletor de cor nativo (`ChooseColorW`), paletas rápidas e alerta de baixo contraste.
 - **Exportação completa (`SVG`, `PNG`, `JPG` e Área de Transferência):**
+  - Diálogos modernos de arquivo do Windows (`IFileSaveDialog` / `IFileOpenDialog`), totalmente compatíveis com pastas locais e pastas sincronizadas em nuvem (**OneDrive**, Google Drive, etc.).
   - **Salvar SVG**: gera `<svg>` otimizado com agrupamento horizontal de módulos (run-length `<path>`) e opção de fundo transparente.
   - **Copiar código `<svg>`** ou **Copiar texto/payload** com um clique.
   - **Salvar PNG / Salvar JPG / Copiar imagem** (copia simultaneamente `CF_DIB` e formato `PNG` para máxima compatibilidade no Windows):
@@ -121,14 +129,16 @@ cargo test
 │   ├── main.rs            # Ponto de entrada, DPI PerMonitorV2, COM e instância única
 │   ├── payload.rs         # Builders e validação dos 12 tipos de QR Code (PIX CRC16, vCard, Wi-Fi, etc.)
 │   ├── qr_render.rs       # Geração de matriz QR, SVG otimizado, tamanho mínimo e rasterização
+│   ├── qr_read.rs         # Decodificação (arquivo/captura/clipboard) e parser + ações inteligentes
+│   ├── capture.rs         # Overlay multi-monitor de captura de área da tela
 │   ├── export.rs          # Salvar SVG/PNG/JPG e copiar imagem (CF_DIB + PNG) / código SVG
 │   ├── d2d_ui.rs          # Canvas offscreen Direct2D + DirectWrite, ícones vetoriais e prévia QR
 │   ├── size_dialog.rs     # Diálogo de tamanhos sugeridos/personalizados com trava de tamanho mínimo
-│   ├── app_window.rs      # Janela principal (Galeria de Cards + Estúdio Gerador)
+│   ├── app_window.rs      # Janela principal (Galeria animada, Outros, Leitor e Estúdio Gerador)
 │   ├── tray.rs            # Ícone na bandeja do sistema, menu compartilhado e ciclo de vida
 │   ├── dialog.rs          # Janela moderna Windows 11 Dark (Sobre / Atualizações ao vivo)
-│   ├── updater.rs         # Verificador/instalador via GitHub Releases + WinHTTP + SHA-256
-│   └── win_util.rs        # Utilitários Win32 (clipboard, ChooseColorW, DWM dark, ícones)
+│   ├── updater.rs         # Verificador/instalador via GitHub Releases + WinHTTP + SHA-256 + config UI
+│   └── win_util.rs        # Diálogos COM (OneDrive-safe), clipboard, ChooseColorW e DWM dark
 ├── app.manifest           # Manifesto Common-Controls v6 + PerMonitorV2
 ├── build.rs               # Incorporação do ícone, manifesto e metadados de build
 └── Cargo.toml             # Dependências e perfil release otimizado para tamanho

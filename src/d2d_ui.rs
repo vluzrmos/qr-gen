@@ -800,3 +800,247 @@ pub unsafe fn draw_card_icon(
         }
     }
 }
+
+/// Draws a viewfinder scanner icon for the "Ler QR Code" card.
+pub unsafe fn draw_reader_icon(rt: &ID2D1RenderTarget, bounds: RectF, accent: D2D1_COLOR_F) {
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&accent, None) }) else {
+        return;
+    };
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    let r = bounds.width().min(bounds.height()) * 0.34;
+    let arm = r * 0.56;
+    let sw = (r * 0.17).clamp(1.6, 2.8);
+
+    unsafe {
+        // 4 corner brackets
+        let l = cx - r * 0.85;
+        let t = cy - r * 0.85;
+        let ri = cx + r * 0.85;
+        let b = cy + r * 0.85;
+        rt.DrawLine(pt(l, t), pt(l + arm, t), &brush, sw, None);
+        rt.DrawLine(pt(l, t), pt(l, t + arm), &brush, sw, None);
+        rt.DrawLine(pt(ri, t), pt(ri - arm, t), &brush, sw, None);
+        rt.DrawLine(pt(ri, t), pt(ri, t + arm), &brush, sw, None);
+        rt.DrawLine(pt(l, b), pt(l + arm, b), &brush, sw, None);
+        rt.DrawLine(pt(l, b), pt(l, b - arm), &brush, sw, None);
+        rt.DrawLine(pt(ri, b), pt(ri - arm, b), &brush, sw, None);
+        rt.DrawLine(pt(ri, b), pt(ri, b - arm), &brush, sw, None);
+        // Horizontal laser scan line
+        rt.DrawLine(pt(l + sw, cy), pt(ri - sw, cy), &brush, sw * 1.1, None);
+    }
+}
+
+/// Draws a 2x2 rounded grid icon for the "Outros" card.
+pub unsafe fn draw_others_icon(rt: &ID2D1RenderTarget, bounds: RectF, accent: D2D1_COLOR_F) {
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&accent, None) }) else {
+        return;
+    };
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    let r = bounds.width().min(bounds.height()) * 0.32;
+    let box_s = r * 0.68;
+    let gap = r * 0.24;
+    let sw = (r * 0.15).clamp(1.4, 2.4);
+    let x0 = cx - box_s - gap * 0.5;
+    let y0 = cy - box_s - gap * 0.5;
+
+    unsafe {
+        for gy in 0..2 {
+            for gx in 0..2 {
+                let bx = x0 + (gx as f32) * (box_s + gap);
+                let by = y0 + (gy as f32) * (box_s + gap);
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: bx,
+                        top: by,
+                        right: bx + box_s,
+                        bottom: by + box_s,
+                    },
+                    radiusX: box_s * 0.25,
+                    radiusY: box_s * 0.25,
+                };
+                if gx == 1 && gy == 1 {
+                    rt.FillRoundedRectangle(&rr, &brush);
+                } else {
+                    rt.DrawRoundedRectangle(&rr, &brush, sw, None);
+                }
+            }
+        }
+    }
+}
+
+/// Draws a dashed selection box icon for "Selecionar Área".
+pub unsafe fn draw_area_capture_icon(
+    rt: &ID2D1RenderTarget,
+    bounds: RectF,
+    accent: D2D1_COLOR_F,
+) {
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&accent, None) }) else {
+        return;
+    };
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    let r = bounds.width().min(bounds.height()) * 0.34;
+    let sw = (r * 0.16).clamp(1.6, 2.5);
+
+    unsafe {
+        let l = cx - r * 0.85;
+        let t = cy - r * 0.72;
+        let ri = cx + r * 0.85;
+        let b = cy + r * 0.72;
+        let arm = r * 0.45;
+        rt.DrawLine(pt(l, t), pt(l + arm, t), &brush, sw, None);
+        rt.DrawLine(pt(l, t), pt(l, t + arm), &brush, sw, None);
+        rt.DrawLine(pt(ri, t), pt(ri - arm, t), &brush, sw, None);
+        rt.DrawLine(pt(ri, t), pt(ri, t + arm), &brush, sw, None);
+        rt.DrawLine(pt(l, b), pt(l + arm, b), &brush, sw, None);
+        rt.DrawLine(pt(l, b), pt(l, b - arm), &brush, sw, None);
+        rt.DrawLine(pt(ri, b), pt(ri - arm, b), &brush, sw, None);
+        rt.DrawLine(pt(ri, b), pt(ri, b - arm), &brush, sw, None);
+
+        // Crosshair center
+        rt.DrawLine(pt(cx - r * 0.28, cy), pt(cx + r * 0.28, cy), &brush, sw, None);
+        rt.DrawLine(pt(cx, cy - r * 0.28), pt(cx, cy + r * 0.28), &brush, sw, None);
+    }
+}
+
+/// Draws a folder/image icon for "Abrir Arquivo".
+pub unsafe fn draw_open_file_icon(rt: &ID2D1RenderTarget, bounds: RectF, accent: D2D1_COLOR_F) {
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&accent, None) }) else {
+        return;
+    };
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    let r = bounds.width().min(bounds.height()) * 0.34;
+    let sw = (r * 0.16).clamp(1.6, 2.5);
+
+    unsafe {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: cx - r * 0.88,
+                top: cy - r * 0.55,
+                right: cx + r * 0.88,
+                bottom: cy + r * 0.72,
+            },
+            radiusX: r * 0.18,
+            radiusY: r * 0.18,
+        };
+        rt.DrawRoundedRectangle(&rr, &brush, sw, None);
+        rt.DrawLine(
+            pt(cx - r * 0.85, cy - r * 0.55),
+            pt(cx - r * 0.55, cy - r * 0.82),
+            &brush,
+            sw,
+            None,
+        );
+        rt.DrawLine(
+            pt(cx - r * 0.55, cy - r * 0.82),
+            pt(cx - r * 0.05, cy - r * 0.82),
+            &brush,
+            sw,
+            None,
+        );
+        rt.DrawLine(
+            pt(cx - r * 0.05, cy - r * 0.82),
+            pt(cx + r * 0.15, cy - r * 0.55),
+            &brush,
+            sw,
+            None,
+        );
+    }
+}
+
+/// Draws an eye (`show_icon = true`) or slashed eye (`show_icon = false`) icon.
+pub unsafe fn draw_visibility_icon(
+    rt: &ID2D1RenderTarget,
+    bounds: RectF,
+    color: D2D1_COLOR_F,
+    show_icon: bool,
+) {
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&color, None) }) else {
+        return;
+    };
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    let r = bounds.width().min(bounds.height()) * 0.31;
+    let sw = (r * 0.18).clamp(1.1, 1.5);
+
+    unsafe {
+        let eye = D2D1_ELLIPSE {
+            point: pt(cx, cy),
+            radiusX: r * 0.92,
+            radiusY: r * 0.54,
+        };
+        rt.DrawEllipse(&eye, &brush, sw, None);
+
+        let pupil = D2D1_ELLIPSE {
+            point: pt(cx, cy),
+            radiusX: r * 0.27,
+            radiusY: r * 0.27,
+        };
+        rt.FillEllipse(&pupil, &brush);
+
+        if !show_icon {
+            rt.DrawLine(
+                pt(cx - r * 0.85, cy + r * 0.72),
+                pt(cx + r * 0.85, cy - r * 0.72),
+                &brush,
+                sw * 1.15,
+                None,
+            );
+        }
+    }
+}
+
+/// Draws a clipboard icon for the Ctrl+V hint card.
+pub unsafe fn draw_clipboard_icon(rt: &ID2D1RenderTarget, bounds: RectF, accent: D2D1_COLOR_F) {
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&accent, None) }) else {
+        return;
+    };
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    let r = bounds.width().min(bounds.height()) * 0.34;
+    let sw = (r * 0.16).clamp(1.5, 2.4);
+
+    unsafe {
+        let body = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: cx - r * 0.68,
+                top: cy - r * 0.66,
+                right: cx + r * 0.68,
+                bottom: cy + r * 0.88,
+            },
+            radiusX: r * 0.18,
+            radiusY: r * 0.18,
+        };
+        rt.DrawRoundedRectangle(&body, &brush, sw, None);
+
+        let clip = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: cx - r * 0.34,
+                top: cy - r * 0.88,
+                right: cx + r * 0.34,
+                bottom: cy - r * 0.52,
+            },
+            radiusX: r * 0.12,
+            radiusY: r * 0.12,
+        };
+        rt.FillRoundedRectangle(&clip, &brush);
+
+        rt.DrawLine(
+            pt(cx - r * 0.36, cy - r * 0.05),
+            pt(cx + r * 0.36, cy - r * 0.05),
+            &brush,
+            sw,
+            None,
+        );
+        rt.DrawLine(
+            pt(cx - r * 0.36, cy + r * 0.35),
+            pt(cx + r * 0.20, cy + r * 0.35),
+            &brush,
+            sw,
+            None,
+        );
+    }
+}

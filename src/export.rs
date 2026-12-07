@@ -3,59 +3,17 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 
 use image::{DynamicImage, ImageFormat, RgbaImage};
-use windows_sys::Win32::Foundation::{HWND, MAX_PATH};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::UI::Controls::Dialogs::{
-    GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
-    OPENFILENAMEW,
-};
 
 use crate::qr_render::GeneratedQr;
-use crate::win_util::{copy_text_to_clipboard, to_wide};
+use crate::win_util::{copy_text_to_clipboard, modern_save_file_dialog, to_wide};
 
 const CF_DIB: u32 = 8;
-
-fn open_save_dialog(
-    owner: HWND,
-    title: &str,
-    filter_utf16: &[u16],
-    def_ext: &str,
-    default_filename: &str,
-) -> Option<PathBuf> {
-    let title_w = to_wide(title);
-    let def_ext_w = to_wide(def_ext);
-
-    let mut file_buf = vec![0u16; MAX_PATH as usize * 4];
-    let default_w = to_wide(default_filename);
-    let copy_len = default_w.len().min(file_buf.len());
-    file_buf[..copy_len].copy_from_slice(&default_w[..copy_len]);
-
-    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    ofn.hwndOwner = owner;
-    ofn.lpstrFilter = filter_utf16.as_ptr();
-    ofn.nFilterIndex = 1;
-    ofn.lpstrFile = file_buf.as_mut_ptr();
-    ofn.nMaxFile = file_buf.len() as u32;
-    ofn.lpstrTitle = title_w.as_ptr();
-    ofn.lpstrDefExt = def_ext_w.as_ptr();
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
-
-    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
-    if ok != 0 {
-        let len = file_buf
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(file_buf.len());
-        Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..len])))
-    } else {
-        None
-    }
-}
 
 pub fn encode_png_bytes(img: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut out = Cursor::new(Vec::new());
@@ -70,16 +28,16 @@ pub fn save_svg_with_dialog(
     default_stem: &str,
     transparent_bg: bool,
 ) -> Result<Option<PathBuf>, String> {
-    let filter: Vec<u16> = "SVG vetorial (*.svg)\0*.svg\0Todos os arquivos (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
     let default_name = format!("{default_stem}.svg");
-    let Some(path) = open_save_dialog(
+    let Some(path) = modern_save_file_dialog(
         owner,
         "QR Gen — Salvar SVG",
-        &filter,
-        "svg",
         &default_name,
+        "svg",
+        &[
+            ("SVG vetorial (*.svg)", "*.svg"),
+            ("Todos os arquivos (*.*)", "*.*"),
+        ],
     ) else {
         return Ok(None);
     };
@@ -98,16 +56,16 @@ pub fn save_png_with_dialog(
     default_stem: &str,
 ) -> Result<Option<PathBuf>, String> {
     let img = qr.render_rgba(size_px, transparent_bg)?;
-    let filter: Vec<u16> = "Imagem PNG (*.png)\0*.png\0Todos os arquivos (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
     let default_name = format!("{default_stem}-{size_px}px.png");
-    let Some(path) = open_save_dialog(
+    let Some(path) = modern_save_file_dialog(
         owner,
         "QR Gen — Salvar PNG",
-        &filter,
-        "png",
         &default_name,
+        "png",
+        &[
+            ("Imagem PNG (*.png)", "*.png"),
+            ("Todos os arquivos (*.*)", "*.*"),
+        ],
     ) else {
         return Ok(None);
     };
@@ -125,16 +83,16 @@ pub fn save_jpg_with_dialog(
 ) -> Result<Option<PathBuf>, String> {
     // JPEG does not support alpha transparency; always render opaque background.
     let img = qr.render_rgba(size_px, false)?;
-    let filter: Vec<u16> = "Imagem JPEG (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0Todos os arquivos (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
     let default_name = format!("{default_stem}-{size_px}px.jpg");
-    let Some(path) = open_save_dialog(
+    let Some(path) = modern_save_file_dialog(
         owner,
         "QR Gen — Salvar JPG",
-        &filter,
-        "jpg",
         &default_name,
+        "jpg",
+        &[
+            ("Imagem JPEG (*.jpg;*.jpeg)", "*.jpg;*.jpeg"),
+            ("Todos os arquivos (*.*)", "*.*"),
+        ],
     ) else {
         return Ok(None);
     };

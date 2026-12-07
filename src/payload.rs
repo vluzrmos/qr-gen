@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QrKind {
     Url,
     Wifi,
@@ -31,6 +31,35 @@ impl QrKind {
         QrKind::Event,
         QrKind::Totp,
     ];
+
+    /// Default visible cards in the main gallery: URL, Wi-Fi, Contact, Text, PIX, WhatsApp (bits 0..=5).
+    /// Email, Phone, SMS, Geo, Event, Totp (bits 6..=11) start grouped inside "Outros".
+    pub const DEFAULT_MAIN_MASK: u32 = 0x003F;
+
+    pub fn index(self) -> usize {
+        match self {
+            QrKind::Url => 0,
+            QrKind::Wifi => 1,
+            QrKind::Contact => 2,
+            QrKind::Text => 3,
+            QrKind::Pix => 4,
+            QrKind::WhatsApp => 5,
+            QrKind::Email => 6,
+            QrKind::Phone => 7,
+            QrKind::Sms => 8,
+            QrKind::Geo => 9,
+            QrKind::Event => 10,
+            QrKind::Totp => 11,
+        }
+    }
+
+    pub fn bit_mask(self) -> u32 {
+        1u32 << (self.index() as u32)
+    }
+
+    pub fn is_in_main(self, mask: u32) -> bool {
+        (mask & self.bit_mask()) != 0
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -116,6 +145,102 @@ impl QrKind {
             QrKind::Event => "qrcode-evento",
             QrKind::Totp => "qrcode-2fa",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CardItem {
+    Reader,
+    Kind(QrKind),
+    Others,
+}
+
+impl CardItem {
+    pub fn id(self) -> u8 {
+        match self {
+            CardItem::Kind(k) => k.index() as u8,
+            CardItem::Reader => 12,
+            CardItem::Others => 13,
+        }
+    }
+
+    pub fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0..=11 => QrKind::ALL.get(id as usize).copied().map(CardItem::Kind),
+            12 => Some(CardItem::Reader),
+            13 => Some(CardItem::Others),
+            _ => None,
+        }
+    }
+
+    pub fn default_order() -> Vec<CardItem> {
+        vec![
+            CardItem::Reader,
+            CardItem::Kind(QrKind::Url),
+            CardItem::Kind(QrKind::Wifi),
+            CardItem::Kind(QrKind::Contact),
+            CardItem::Kind(QrKind::Text),
+            CardItem::Kind(QrKind::Pix),
+            CardItem::Kind(QrKind::WhatsApp),
+            CardItem::Kind(QrKind::Email),
+            CardItem::Kind(QrKind::Phone),
+            CardItem::Kind(QrKind::Sms),
+            CardItem::Kind(QrKind::Geo),
+            CardItem::Kind(QrKind::Event),
+            CardItem::Kind(QrKind::Totp),
+            CardItem::Others,
+        ]
+    }
+
+    pub fn is_in_main(self, mask: u32) -> bool {
+        match self {
+            CardItem::Reader | CardItem::Others => true,
+            CardItem::Kind(k) => k.is_in_main(mask),
+        }
+    }
+
+    pub fn normalize_order(raw_ids: &[u8]) -> Vec<CardItem> {
+        let mut out = Vec::with_capacity(14);
+        for &id in raw_ids {
+            if let Some(item) = Self::from_id(id) {
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+        }
+        for item in Self::default_order() {
+            if !out.contains(&item) {
+                out.push(item);
+            }
+        }
+        out.retain(|&x| x != CardItem::Others);
+        out.push(CardItem::Others);
+        out
+    }
+
+    pub fn reorder_visible_item(
+        order: &mut Vec<CardItem>,
+        visible: &[CardItem],
+        from_slot: usize,
+        to_slot: usize,
+    ) -> bool {
+        if from_slot == to_slot || from_slot >= visible.len() || to_slot >= visible.len() {
+            return false;
+        }
+        let from_item = visible[from_slot];
+        let to_item = visible[to_slot];
+        if from_item == CardItem::Others || to_item == CardItem::Others {
+            return false;
+        }
+        let Some(from_idx) = order.iter().position(|&x| x == from_item) else {
+            return false;
+        };
+        let Some(to_idx) = order.iter().position(|&x| x == to_item) else {
+            return false;
+        };
+        let removed = order.remove(from_idx);
+        order.insert(to_idx, removed);
+        true
     }
 }
 
@@ -1097,5 +1222,80 @@ mod tests {
             f.build_payload(QrKind::Totp).unwrap(),
             "otpauth://totp/GitHub:vluzrmos?secret=JBSWY3DPEHP3PKPX&issuer=GitHub&algorithm=SHA1&digits=6&period=30"
         );
+    }
+
+    #[test]
+    fn groups_and_reorders_cards_deterministically() {
+        let mask = QrKind::DEFAULT_MAIN_MASK;
+        let order = CardItem::default_order();
+        assert_eq!(order.len(), 14);
+
+        let main_cards: Vec<CardItem> = order
+            .iter()
+            .copied()
+            .filter(|c| c.is_in_main(mask))
+            .collect();
+        let other_cards: Vec<QrKind> = order
+            .iter()
+            .filter_map(|c| match c {
+                CardItem::Kind(k) if !k.is_in_main(mask) => Some(*k),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(main_cards.len(), 8); // Reader + 6 default kinds + Others
+        assert_eq!(main_cards[0], CardItem::Reader);
+        assert_eq!(main_cards[7], CardItem::Others);
+        assert_eq!(order.last().copied(), Some(CardItem::Others));
+        assert_eq!(other_cards.len(), 6);
+        assert_eq!(
+            other_cards,
+            vec![
+                QrKind::Email,
+                QrKind::Phone,
+                QrKind::Sms,
+                QrKind::Geo,
+                QrKind::Event,
+                QrKind::Totp
+            ]
+        );
+
+        // Show Email on main and hide WhatsApp into Others: Others stays at the end
+        let next_mask = (mask | QrKind::Email.bit_mask()) & !QrKind::WhatsApp.bit_mask();
+        assert!(QrKind::Email.is_in_main(next_mask));
+        assert!(!QrKind::WhatsApp.is_in_main(next_mask));
+        let next_main: Vec<CardItem> = order
+            .iter()
+            .copied()
+            .filter(|c| c.is_in_main(next_mask))
+            .collect();
+        assert_eq!(next_main.last().copied(), Some(CardItem::Others));
+
+        // Normalize handles duplicates, unknown IDs, missing items, and forces Others to end
+        let normalized = CardItem::normalize_order(&[13, 99, 1, 1, 12]);
+        assert_eq!(normalized.len(), 14);
+        assert_eq!(normalized[0], CardItem::Kind(QrKind::Wifi));
+        assert_eq!(normalized[1], CardItem::Reader);
+        assert_eq!(normalized.last().copied(), Some(CardItem::Others));
+
+        // Drag reorder on visible slice preserves full 14-item list and blocks Others
+        let mut reordered = CardItem::default_order();
+        let vis: Vec<CardItem> = reordered
+            .iter()
+            .copied()
+            .filter(|c| c.is_in_main(mask))
+            .collect();
+        assert!(!CardItem::reorder_visible_item(&mut reordered, &vis, 7, 1));
+        assert!(!CardItem::reorder_visible_item(&mut reordered, &vis, 1, 7));
+        assert!(CardItem::reorder_visible_item(&mut reordered, &vis, 1, 5));
+        assert_eq!(reordered.len(), 14);
+        assert_eq!(reordered.last().copied(), Some(CardItem::Others));
+        let vis_after: Vec<CardItem> = reordered
+            .iter()
+            .copied()
+            .filter(|c| c.is_in_main(mask))
+            .collect();
+        assert_eq!(vis_after[5], CardItem::Kind(QrKind::Url));
+        assert_eq!(vis_after.last().copied(), Some(CardItem::Others));
     }
 }
