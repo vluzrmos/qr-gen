@@ -6,7 +6,11 @@
 
 **Gerador de QR Code rápido, leve e 100% offline para Windows.**
 
-Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (zero dependências externas, executável compacto, baixíssimo uso de RAM).
+Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (~587 KB de executável, zero dependências externas, baixíssimo uso de RAM).
+
+<br />
+
+![Galeria de 12 tipos de QR Code e prévia SVG ao vivo no QR Gen](assets/demo-gallery-generate.gif)
 
 </div>
 
@@ -38,6 +42,33 @@ Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (zero dependê
   - Nenhuma conexão de rede automática e nenhum dado sai da sua máquina.
   - O atualizador via GitHub Releases vem **desativado por padrão** — você pode verificar manualmente ou ativar a verificação automática pelo **Menu ☰** da janela principal ou pelo ícone na **systray** (com validação `SHA-256` contra `SHA256SUMS.txt`).
   - Suporte opcional a manter na bandeja ao fechar e iniciar com o Windows (`--tray`), com proteção de instância única.
+
+---
+
+## Exportação SVG, PNG, JPG e Validação de Tamanho Mínimo
+
+<div align="center">
+
+![Seletor de tamanhos sugeridos, personalizado e trava de tamanho mínimo](assets/demo-export-sizes.gif)
+
+</div>
+
+- **SVG vetorial otimizado:** gera arquivos `<svg>` leves com agrupamento horizontal de módulos (`<path>` sem emendas subpixel) e opção de fundo transparente.
+- **Tamanhos sugeridos e personalizado com trava de mínimo legível:** ao salvar em **PNG**, **JPG** ou **Copiar imagem** (`CF_DIB` + `PNG` simultâneos para a área de transferência), o seletor calcula dinamicamente o tamanho mínimo necessário para a densidade do QR Code atual (`(módulos + 2 × margem) × 4 px`), impedindo exportações ilegíveis abaixo do mínimo.
+
+---
+
+## 100% Offline, Bandeja do Sistema e Atualizações Opcionais
+
+<div align="center">
+
+![Modo 100% offline, ícone na bandeja e ativação opcional de atualizações](assets/demo-offline-tray.gif)
+
+</div>
+
+- **100% offline por padrão:** nenhuma requisição de rede automática ao iniciar ou gerar códigos.
+- **Bandeja do sistema (System Tray):** oculte a janela quando quiser (ou configure para manter na bandeja ao fechar e iniciar com o Windows com `--tray`).
+- **Atualizador opcional pelo GitHub Releases:** vem **desativado por padrão**; ative pelo **Menu ☰** da janela ou pelo menu da bandeja para verificar atualizações em segundo plano com validação **`SHA-256`**.
 
 ---
 
@@ -81,8 +112,11 @@ cargo test
 ├── installer/
 │   └── setup.iss          # Script Inno Setup do instalador Windows
 ├── assets/
-│   ├── app.ico            # Ícone multi-resolução embutido no .exe
-│   └── icon.png           # Ícone 256×256 para documentação
+│   ├── app.ico                    # Ícone multi-resolução embutido no .exe
+│   ├── icon.png                   # Ícone 256×256 para documentação
+│   ├── demo-gallery-generate.gif  # Demonstração da galeria de 12 cards e geração SVG ao vivo
+│   ├── demo-export-sizes.gif      # Demonstração da exportação PNG/JPG/cópia e trava de mínimo
+│   └── demo-offline-tray.gif      # Demonstração do modo 100% offline, systray e updater opcional
 ├── src/
 │   ├── main.rs            # Ponto de entrada, DPI PerMonitorV2, COM e instância única
 │   ├── payload.rs         # Builders e validação dos 12 tipos de QR Code (PIX CRC16, vCard, Wi-Fi, etc.)
