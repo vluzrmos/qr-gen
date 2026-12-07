@@ -1,0 +1,101 @@
+<div align="center">
+
+<img src="assets/icon.png" alt="QR Gen Icon" width="144" height="144" />
+
+# QR Gen — Gerador de QR Code
+
+**Gerador de QR Code rápido, leve e 100% offline para Windows.**
+
+Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (zero dependências externas, executável compacto, baixíssimo uso de RAM).
+
+</div>
+
+---
+
+## Recursos
+
+- **Galeria com 12 tipos de QR Code em cards:**
+  - **URL / Link (`HTTPS`)**: prefixo `https://` automático quando omitido.
+  - **Wi-Fi (`WIFI`)**: SSID, senha (com mostrar/ocultar), segurança (`WPA/WPA2`, `WPA3`, `WEP`, `Aberta`) e rede oculta.
+  - **Contato (`vCard 3.0`)**: nome, sobrenome, telefone, e-mail, empresa, cargo e site.
+  - **Texto (`TEXTO`)**: texto livre multilinha em UTF-8.
+  - **PIX (`BR Code`)**: cobrança estática oficial EMVCo do Banco Central com cálculo automático de **CRC-16/CCITT-FALSE**.
+  - **WhatsApp (`wa.me`)**: número com DDI/DDD e mensagem inicial pré-preenchida.
+  - **E-mail (`mailto:`)**: destinatário, assunto e corpo da mensagem.
+  - **Telefone (`tel:`)**: discagem direta.
+  - **SMS (`SMSTO:`)**: número de destino e texto pronto.
+  - **Localização (`geo:`)**: latitude, longitude e nome do local.
+  - **Evento (`VEVENT`)**: compromisso iCalendar com início, fim, local e descrição.
+  - **2FA / TOTP (`otpauth://`)**: serviço, conta, chave secreta Base32, dígitos (`6`/`8`) e período (`30s`/`60s`).
+- **Prévia vetorial ao vivo (estilo SVG):**
+  - Renderização instantânea em Direct2D sem frestas subpixel, acompanhada de nível de correção (`L`, `M`, `Q`, `H`), margem configurável (`2`, `4`, `6` módulos), seletor de cor nativo (`ChooseColorW`), paletas rápidas e alerta de baixo contraste.
+- **Exportação completa (`SVG`, `PNG`, `JPG` e Área de Transferência):**
+  - **Salvar SVG**: gera `<svg>` otimizado com agrupamento horizontal de módulos (run-length `<path>`) e opção de fundo transparente.
+  - **Copiar código `<svg>`** ou **Copiar texto/payload** com um clique.
+  - **Salvar PNG / Salvar JPG / Copiar imagem** (copia simultaneamente `CF_DIB` e formato `PNG` para máxima compatibilidade no Windows):
+    - Exibe **tamanhos sugeridos** (`256`, `512`, `1024`, `2048`, `4096 px`) e campo de **tamanho personalizado**, **limitado ao tamanho mínimo necessário** calculado dinamicamente a partir da quantidade de módulos do conteúdo (`(módulos + 2 × margem) × 4 px`) para garantir leitura perfeita.
+- **100% Offline por padrão + Bandeja do sistema (System Tray):**
+  - Nenhuma conexão de rede automática e nenhum dado sai da sua máquina.
+  - O atualizador via GitHub Releases vem **desativado por padrão** — você pode verificar manualmente ou ativar a verificação automática pelo **Menu ☰** da janela principal ou pelo ícone na **systray** (com validação `SHA-256` contra `SHA256SUMS.txt`).
+  - Suporte opcional a manter na bandeja ao fechar e iniciar com o Windows (`--tray`), com proteção de instância única.
+
+---
+
+## Download e Instalação
+
+A cada release publicada (tag `v*`), o GitHub Actions gera automaticamente:
+- **Instalador Windows (`qr-gen-setup-x64.exe`):** instala por usuário (sem exigir admin), com opção de iniciar com o Windows e atualização silenciosa.
+- **Executável Portátil (`qr-gen-portable-x64.exe`):** pronto para rodar de qualquer pasta, com auto-atualização no próprio arquivo.
+- **`SHA256SUMS.txt`:** hashes SHA-256 para validação de integridade.
+
+---
+
+## Como compilar
+
+Requisitos: [Rust](https://rustup.rs/) (toolchain `x86_64-pc-windows-msvc`) no Windows 10 ou Windows 11.
+
+```powershell
+# Compilar executável otimizado
+cargo build --release
+```
+
+O executável final será gerado em:
+
+```text
+target\release\qr-gen.exe
+```
+
+## Testes
+
+O projeto inclui testes automatizados que validam a geração e o escape de todos os 12 tipos de payload (incluindo vetor oficial do BR Code PIX com CRC-16), geração de SVG opaco e transparente, cálculo de tamanho mínimo dinâmico para conteúdos densos, decodificação ponta a ponta via `rqrr` de imagens PNG e JPG (no tamanho mínimo e personalizado) e o módulo de atualização (`semver` / `SHA-256`):
+
+```powershell
+cargo test
+```
+
+## Estrutura do projeto
+
+```text
+├── .github/workflows/
+│   └── release.yml        # Build automático do portátil, instalador e GitHub Release
+├── installer/
+│   └── setup.iss          # Script Inno Setup do instalador Windows
+├── assets/
+│   ├── app.ico            # Ícone multi-resolução embutido no .exe
+│   └── icon.png           # Ícone 256×256 para documentação
+├── src/
+│   ├── main.rs            # Ponto de entrada, DPI PerMonitorV2, COM e instância única
+│   ├── payload.rs         # Builders e validação dos 12 tipos de QR Code (PIX CRC16, vCard, Wi-Fi, etc.)
+│   ├── qr_render.rs       # Geração de matriz QR, SVG otimizado, tamanho mínimo e rasterização
+│   ├── export.rs          # Salvar SVG/PNG/JPG e copiar imagem (CF_DIB + PNG) / código SVG
+│   ├── d2d_ui.rs          # Canvas offscreen Direct2D + DirectWrite, ícones vetoriais e prévia QR
+│   ├── size_dialog.rs     # Diálogo de tamanhos sugeridos/personalizados com trava de tamanho mínimo
+│   ├── app_window.rs      # Janela principal (Galeria de Cards + Estúdio Gerador)
+│   ├── tray.rs            # Ícone na bandeja do sistema, menu compartilhado e ciclo de vida
+│   ├── dialog.rs          # Janela moderna Windows 11 Dark (Sobre / Atualizações ao vivo)
+│   ├── updater.rs         # Verificador/instalador via GitHub Releases + WinHTTP + SHA-256
+│   └── win_util.rs        # Utilitários Win32 (clipboard, ChooseColorW, DWM dark, ícones)
+├── app.manifest           # Manifesto Common-Controls v6 + PerMonitorV2
+├── build.rs               # Incorporação do ícone, manifesto e metadados de build
+└── Cargo.toml             # Dependências e perfil release otimizado para tamanho
+```
