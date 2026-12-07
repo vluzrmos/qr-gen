@@ -1,6 +1,6 @@
 [package]
 name = "qr-gen"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "QR Gen — Gerador de QR Code rápido, leve e 100% offline para Windows"
 
