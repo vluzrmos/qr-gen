@@ -12,6 +12,8 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,6 +35,7 @@ jobs:
         run: |
           if ($env:GITHUB_REF_TYPE -eq "tag") {
             $ver = $env:GITHUB_REF_NAME -replace '^v', ''
+            $tag = $env:GITHUB_REF_NAME
           } else {
             $toml = Get-Content Cargo.toml -Raw
             if ($toml -match 'version\s*=\s*"([^"]+)"') {
@@ -40,9 +43,11 @@ jobs:
             } else {
               $ver = "0.1.0"
             }
+            $tag = "v$ver"
           }
-          Write-Host "Resolved version: $ver"
+          Write-Host "Resolved version: $ver (tag: $tag)"
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Build release binary
         run: cargo build --release --target x86_64-pc-windows-msvc
@@ -101,3 +106,20 @@ jobs:
             dist/qr-gen-portable-x64.exe
             dist/qr-gen-setup-x64.exe
             dist/SHA256SUMS.txt
+
+  # Abre o PR da nova versão em microsoft/winget-pkgs a partir do fork do dono.
+  # Requer o secret WINGET_TOKEN (PAT classic com escopo public_repo).
+  # Só roda em tags de release estáveis (exclui pre-releases como v0.3.0-rc.1).
+  publish-winget:
+    name: Publish to winget
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Submit new version to winget-pkgs
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: vluzrmos.QRGen
+          release-tag: ${{ needs.build-windows.outputs.tag }}
+          installers-regex: '^qr-gen-setup-x64\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
