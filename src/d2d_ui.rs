@@ -1,12 +1,15 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, RECT as WinRect};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_PROPERTIES,
+    D2D1_BRUSH_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1DCRenderTarget,
     ID2D1Factory, ID2D1RenderTarget,
@@ -28,6 +31,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SRCCOPY, SelectObject,
 };
 
+use crate::camera::CameraFrame;
 use crate::payload::QrKind;
 use crate::qr_render::GeneratedQr;
 
@@ -902,6 +906,83 @@ pub unsafe fn draw_area_capture_icon(
         // Crosshair center
         rt.DrawLine(pt(cx - r * 0.28, cy), pt(cx + r * 0.28, cy), &brush, sw, None);
         rt.DrawLine(pt(cx, cy - r * 0.28), pt(cx, cy + r * 0.28), &brush, sw, None);
+    }
+}
+
+/// Draws a video camera icon for "Usar Câmera".
+pub unsafe fn draw_camera_icon(rt: &ID2D1RenderTarget, bounds: RectF, accent: D2D1_COLOR_F) {
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&accent, None) }) else {
+        return;
+    };
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    let r = bounds.width().min(bounds.height()) * 0.34;
+    let sw = (r * 0.16).clamp(1.6, 2.5);
+
+    unsafe {
+        let body = RectF::new(cx - r * 0.95, cy - r * 0.6, cx + r * 0.35, cy + r * 0.6);
+        draw_round_rect(rt, body, r * 0.2, accent, sw);
+        // Lens
+        let (x0, x1) = (body.right, cx + r * 0.95);
+        rt.DrawLine(pt(x0, cy - r * 0.15), pt(x1, cy - r * 0.5), &brush, sw, None);
+        rt.DrawLine(pt(x1, cy - r * 0.5), pt(x1, cy + r * 0.5), &brush, sw, None);
+        rt.DrawLine(pt(x1, cy + r * 0.5), pt(x0, cy + r * 0.15), &brush, sw, None);
+    }
+}
+
+/// Draws a camera frame mirrored (like a selfie preview), cropped to fill `rect`.
+pub unsafe fn draw_camera_frame(
+    rt: &ID2D1RenderTarget,
+    frame: &CameraFrame,
+    rect: RectF,
+    radius: f32,
+) {
+    let (fw, fh) = (frame.width as f32, frame.height as f32);
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    let size = D2D_SIZE_U {
+        width: frame.width,
+        height: frame.height,
+    };
+    let Ok(bitmap) = (unsafe {
+        rt.CreateBitmap(
+            size,
+            Some(frame.bgrx.as_ptr() as *const c_void),
+            frame.width * 4,
+            &props,
+        )
+    }) else {
+        return;
+    };
+
+    let scale = (rect.width() / fw).max(rect.height() / fh);
+    let brush_props = D2D1_BRUSH_PROPERTIES {
+        opacity: 1.0,
+        transform: Matrix3x2 {
+            M11: -scale,
+            M12: 0.0,
+            M21: 0.0,
+            M22: scale,
+            M31: (rect.left + rect.right + fw * scale) * 0.5,
+            M32: (rect.top + rect.bottom - fh * scale) * 0.5,
+        },
+    };
+    let Ok(brush) = (unsafe { rt.CreateBitmapBrush(&bitmap, None, Some(&brush_props)) }) else {
+        return;
+    };
+    let rr = D2D1_ROUNDED_RECT {
+        rect: d2d_rect(rect),
+        radiusX: radius,
+        radiusY: radius,
+    };
+    unsafe {
+        rt.FillRoundedRectangle(&rr, &brush);
     }
 }
 

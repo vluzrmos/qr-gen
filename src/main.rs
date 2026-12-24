@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
 mod app_window;
+mod camera;
+mod camera_dshow;
 mod capture;
 mod d2d_ui;
 mod dialog;

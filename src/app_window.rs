@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 use std::sync::Once;
+use std::thread::JoinHandle;
 
+use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::Graphics::DirectWrite::IDWriteFactory;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
@@ -15,24 +18,30 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
-    EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA,
+    AppendMenuW, CS_HREDRAW, CS_VREDRAW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA,
     GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HICON,
     IDC_ARROW, IDC_HAND, IDC_SIZEALL, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadCursorW,
-    LoadImageW, MINMAXINFO, RegisterClassExW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    LoadImageW, MF_CHECKED, MF_STRING, MINMAXINFO, PostMessageW, RegisterClassExW,
+    SIZE_MINIMIZED, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
     SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND,
+    SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND,
     WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
-    WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    WM_SETFONT, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
     WS_TABSTOP, WS_VSCROLL,
 };
 
+use crate::camera::{
+    CameraDevice, CameraError, CameraEvent, CameraFrame, CameraSession, WM_CAMERA_EVENT,
+};
 use crate::capture;
 use crate::d2d_ui::{
     C_AMBER, C_BG, C_BORDER, C_BORDER_BRIGHT, C_DANGER, C_EMERALD, C_EMERALD_HOVER, C_INPUT_BG,
     C_MUTED, C_ORANGE, C_PRIMARY, C_PRIMARY_HOVER, C_SURFACE, C_SURFACE_HOVER, C_TEXT, D2dCanvas,
-    RectF, TextAlign, TextWeight, draw_area_capture_icon, draw_card_icon, draw_clipboard_icon,
+    RectF, TextAlign, TextWeight, draw_area_capture_icon, draw_camera_frame, draw_camera_icon,
+    draw_card_icon, draw_clipboard_icon,
     draw_open_file_icon, draw_others_icon, draw_qr_vector, draw_reader_icon, draw_round_rect,
     draw_text, draw_visibility_icon, fill_and_stroke_round_rect, fill_round_rect, hex_color, rgb,
 };
@@ -48,7 +57,7 @@ use crate::tray::{
 use crate::updater;
 use crate::win_util::{
     apply_dark_titlebar, copy_text_to_clipboard, hide_window_immediately, open_image_file_dialog,
-    pick_color_dialog, save_text_file_dialog, set_window_transitions, to_wide,
+    open_url, pick_color_dialog, save_text_file_dialog, set_window_transitions, to_wide,
 };
 
 static REGISTER_MAIN_CLASS: Once = Once::new();
@@ -58,6 +67,11 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 const EC_LEFTMARGIN: usize = 1;
 const EC_RIGHTMARGIN: usize = 2;
+
+/// Opens the camera picker outside of any `&mut AppState` borrow (the menu runs its own message loop).
+const WM_PICK_CAMERA: u32 = WM_APP + 11;
+const CAMERA_ACCENT: u32 = 0x8B5CF6;
+const CAMERA_PRIVACY_SETTINGS_URI: &str = "ms-settings:privacy-webcam";
 
 const TIMER_TOAST_CLEAR: usize = 10;
 const TIMER_ANIM: usize = 11;
@@ -146,6 +160,10 @@ enum HitId {
     ToggleCardVisibility(QrKind),
     Card(CardItem),
     ReaderSelectArea,
+    ReaderCamera,
+    ReaderCameraPick,
+    ReaderCameraStop,
+    ReaderCameraHelp,
     ReaderOpenFile,
     ReaderPrimaryAction,
     ReaderCopy,
@@ -225,6 +243,14 @@ struct AppState {
     reader_result: Option<ParsedQrContent>,
     reader_source_hint: String,
     reader_error: Option<String>,
+    camera: Option<CameraSession>,
+    camera_thread: Option<JoinHandle<()>>,
+    camera_frame: Option<CameraFrame>,
+    camera_devices: Vec<CameraDevice>,
+    camera_active: usize,
+    /// Only changed by an explicit choice, so it survives that camera being unplugged for a while.
+    camera_preferred: Option<String>,
+    camera_error: Option<CameraError>,
     single_edits: [HWND; SINGLE_EDIT_COUNT],
     multi_edit: HWND,
     reader_edit: HWND,
@@ -385,6 +411,63 @@ impl AppState {
         unsafe {
             SetTimer(self.hwnd, TIMER_TOAST_CLEAR, 2600, None);
             InvalidateRect(self.hwnd, null(), 0);
+        }
+    }
+
+    /// Turns the camera on (or restarts it with another device) and shows the live view.
+    fn start_camera(&mut self) {
+        self.stop_camera();
+        self.reader_result = None;
+        self.reader_error = None;
+        self.reader_source_hint.clear();
+        self.camera = Some(CameraSession::start(
+            self.hwnd,
+            self.camera_preferred.clone(),
+            self.camera_thread.take(),
+        ));
+        self.sync_layout(true);
+    }
+
+    /// Turns the camera off and discards the last frame. Safe to call when it is already off.
+    fn stop_camera(&mut self) {
+        if let Some(session) = self.camera.take() {
+            self.camera_thread = session.stop();
+        }
+        self.camera_frame = None;
+        self.camera_error = None;
+    }
+
+    fn handle_camera_event(&mut self) {
+        // Messages from a stopped session find no camera (or an empty queue) and are ignored.
+        let Some(session) = self.camera.as_ref() else {
+            return;
+        };
+        let frame = session.take_frame();
+        let events = session.take_events();
+        if frame.is_some() {
+            self.camera_frame = frame;
+        }
+        for event in events {
+            match event {
+                CameraEvent::Devices { devices, active } => {
+                    self.camera_devices = devices;
+                    self.camera_active = active;
+                    self.sync_layout(false);
+                }
+                CameraEvent::Decoded(text) => {
+                    let source = match self.camera_devices.get(self.camera_active) {
+                        Some(device) => format!("Câmera: {}", device.name),
+                        None => "Câmera".to_string(),
+                    };
+                    self.stop_camera();
+                    apply_decoded_qr(self, Ok(text), &source);
+                }
+                CameraEvent::Failed(err) => {
+                    self.stop_camera();
+                    self.camera_error = Some(err);
+                    self.sync_layout(true);
+                }
+            }
         }
     }
 
@@ -598,22 +681,58 @@ impl AppState {
                 let result_card = RectF::new(right_x, body_top, right_x + right_w, body_bottom);
                 self.reader_card_rect = result_card;
 
-                // 2 clickable options on the left: Selecionar Área & Abrir Arquivo
-                // (3rd card below is an informational Ctrl+V hint)
+                // 3 clickable options on the left: Selecionar Área, Usar Câmera & Abrir Arquivo
+                // (4th card below is an informational Ctrl+V hint)
                 let opt_pad = s(16.0);
                 let opt_x = method_card.left + opt_pad;
                 let opt_w = method_card.width() - opt_pad * 2.0;
-                let opt_h = s(102.0);
-                let opt_gap = s(12.0);
+                let opt_h = s(86.0);
+                let opt_gap = s(10.0);
                 let opt1_y = method_card.top + s(74.0);
                 self.hit_rects.push(HitRect {
                     id: HitId::ReaderSelectArea,
                     rect: RectF::xywh(opt_x, opt1_y, opt_w, opt_h),
                 });
                 self.hit_rects.push(HitRect {
-                    id: HitId::ReaderOpenFile,
+                    id: HitId::ReaderCamera,
                     rect: RectF::xywh(opt_x, opt1_y + opt_h + opt_gap, opt_w, opt_h),
                 });
+                self.hit_rects.push(HitRect {
+                    id: HitId::ReaderOpenFile,
+                    rect: RectF::xywh(opt_x, opt1_y + (opt_h + opt_gap) * 2.0, opt_w, opt_h),
+                });
+
+                if self.camera.is_some() {
+                    let bar_y = result_card.bottom - s(54.0);
+                    let stop_w = s(140.0);
+                    let stop_rc = RectF::xywh(
+                        result_card.right - s(16.0) - stop_w,
+                        bar_y,
+                        stop_w,
+                        s(38.0),
+                    );
+                    self.hit_rects.push(HitRect {
+                        id: HitId::ReaderCameraStop,
+                        rect: stop_rc,
+                    });
+                    if self.camera_devices.len() > 1 {
+                        self.hit_rects.push(HitRect {
+                            id: HitId::ReaderCameraPick,
+                            rect: camera_name_rect(result_card, stop_rc, s(1.0)),
+                        });
+                    }
+                } else if self.camera_error.is_some() {
+                    let help_w = s(250.0);
+                    self.hit_rects.push(HitRect {
+                        id: HitId::ReaderCameraHelp,
+                        rect: RectF::xywh(
+                            (result_card.left + result_card.right - help_w) * 0.5,
+                            (result_card.top + result_card.bottom) * 0.5 + s(66.0),
+                            help_w,
+                            s(38.0),
+                        ),
+                    });
+                }
 
                 if self.reader_result.is_some() || self.reader_error.is_some() {
                     self.hit_rects.push(HitRect {
@@ -1015,6 +1134,16 @@ fn card_toggle_pill_rect(card_rc: RectF, dpi: i32) -> RectF {
         card_rc.top + s(14.0),
         s(20.0),
         s(20.0),
+    )
+}
+
+/// Area with the active camera name, beside the stop button. `unit` is one DPI-scaled pixel.
+fn camera_name_rect(card: RectF, stop_rc: RectF, unit: f32) -> RectF {
+    RectF::new(
+        card.left + 16.0 * unit,
+        stop_rc.top,
+        stop_rc.left - 10.0 * unit,
+        stop_rc.bottom,
     )
 }
 
@@ -1676,6 +1805,13 @@ pub fn create_main_window(tray_hwnd: HWND, start_hidden: bool) -> HWND {
             reader_result: None,
             reader_source_hint: String::new(),
             reader_error: None,
+            camera: None,
+            camera_thread: None,
+            camera_frame: None,
+            camera_devices: Vec::new(),
+            camera_active: 0,
+            camera_preferred: updater::load_preferred_camera(),
+            camera_error: None,
             single_edits,
             multi_edit,
             reader_edit,
@@ -1806,6 +1942,7 @@ pub fn handle_escape_key(hwnd: HWND) -> bool {
                 true
             }
             Screen::Others | Screen::Reader => {
+                state.stop_camera();
                 state.screen = Screen::Gallery;
                 state.sync_layout(false);
                 InvalidateRect(hwnd, null(), 0);
@@ -1829,6 +1966,7 @@ pub fn handle_ctrl_v(hwnd: HWND) -> bool {
         if state.screen != Screen::Reader {
             return false;
         }
+        state.stop_camera();
         let res = qr_read::read_clipboard_image_gray().and_then(|gray| {
             qr_read::decode_qr_from_gray(&gray)
                 .ok_or_else(|| "Nenhum QR Code foi encontrado na imagem colada.".to_string())
@@ -1931,7 +2069,49 @@ unsafe extern "system" fn main_wnd_proc(
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
+            WM_SHOWWINDOW => {
+                // Hiding to the tray must never leave the camera running in the background.
+                if wparam == 0 {
+                    state.stop_camera();
+                    state.sync_layout(false);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_CAMERA_EVENT => {
+                state.handle_camera_event();
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_PICK_CAMERA => {
+                let names: Vec<String> =
+                    state.camera_devices.iter().map(|d| d.name.clone()).collect();
+                let active = state.camera_active;
+                let anchor = state
+                    .hit_rects
+                    .iter()
+                    .find(|h| h.id == HitId::ReaderCameraPick)
+                    .map(|h| h.rect);
+                if let Some(rc) = anchor {
+                    // Frames keep arriving while the menu is open, so `state` is only touched
+                    // again through a fresh borrow afterwards.
+                    if let Some(index) = show_camera_menu(hwnd, rc, &names, active) {
+                        let state = &mut *ptr;
+                        if state.camera.is_some() && index != state.camera_active {
+                            if let Some(device) = state.camera_devices.get(index) {
+                                updater::save_preferred_camera(&device.link);
+                                state.camera_preferred = Some(device.link.clone());
+                            }
+                            state.start_camera();
+                            InvalidateRect(hwnd, null(), 0);
+                        }
+                    }
+                }
+                0
+            }
             WM_SIZE => {
+                if wparam == SIZE_MINIMIZED as usize {
+                    state.stop_camera();
+                }
                 state.sync_layout(false);
                 InvalidateRect(hwnd, null(), 0);
                 0
@@ -2195,6 +2375,38 @@ unsafe extern "system" fn main_wnd_proc(
     }
 }
 
+/// Shows the camera list below `anchor` (client coordinates) and returns the chosen index.
+fn show_camera_menu(hwnd: HWND, anchor: RectF, names: &[String], active: usize) -> Option<usize> {
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return None;
+        }
+        for (i, name) in names.iter().enumerate() {
+            let flags = MF_STRING | if i == active { MF_CHECKED } else { 0 };
+            // `&` would be taken as a keyboard accelerator.
+            let label = to_wide(&name.replace('&', "&&"));
+            AppendMenuW(menu, flags, i + 1, label.as_ptr());
+        }
+        let mut pos = POINT {
+            x: anchor.left as i32,
+            y: anchor.bottom as i32,
+        };
+        ClientToScreen(hwnd, &mut pos);
+        let chosen = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            pos.x,
+            pos.y,
+            0,
+            hwnd,
+            null(),
+        );
+        DestroyMenu(menu);
+        usize::try_from(chosen).ok()?.checked_sub(1)
+    }
+}
+
 fn handle_click(state: &mut AppState, id: HitId) {
     match id {
         HitId::HeaderBack => {
@@ -2202,6 +2414,7 @@ fn handle_click(state: &mut AppState, id: HitId) {
                 Screen::Editor(_) => state.return_screen,
                 Screen::Others | Screen::Reader | Screen::Gallery => Screen::Gallery,
             };
+            state.stop_camera();
             state.sync_layout(false);
         }
         HitId::HeaderUpdatePill => unsafe {
@@ -2261,7 +2474,27 @@ fn handle_click(state: &mut AppState, id: HitId) {
                 }
             }
         },
+        HitId::ReaderCamera => {
+            if state.camera.is_some() {
+                state.stop_camera();
+                state.sync_layout(true);
+            } else {
+                state.start_camera();
+            }
+        }
+        HitId::ReaderCameraStop => {
+            state.stop_camera();
+            state.sync_layout(true);
+        }
+        HitId::ReaderCameraPick => unsafe {
+            PostMessageW(state.hwnd, WM_PICK_CAMERA, 0, 0);
+        },
+        HitId::ReaderCameraHelp => match state.camera_error {
+            Some(CameraError::Blocked) => open_url(CAMERA_PRIVACY_SETTINGS_URI),
+            _ => state.start_camera(),
+        },
         HitId::ReaderSelectArea => {
+            state.stop_camera();
             hide_window_immediately(state.hwnd);
             let captured = capture::select_screen_region();
             unsafe {
@@ -2276,6 +2509,8 @@ fn handle_click(state: &mut AppState, id: HitId) {
             }
         }
         HitId::ReaderOpenFile => {
+            state.stop_camera();
+            state.sync_layout(true);
             if let Some(path) = open_image_file_dialog(state.hwnd) {
                 let fname = path
                     .file_name()
@@ -3064,7 +3299,7 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                 let method_card = RectF::new(pad, body_top, pad + left_w, body_bottom);
                 let result_card = RectF::new(right_x, body_top, right_x + right_w, body_bottom);
 
-                // Left column: 2 visible options (Selecionar Área / Abrir Arquivo)
+                // Left column: 3 options (Selecionar Área / Usar Câmera / Abrir Arquivo)
                 fill_and_stroke_round_rect(
                     &rt,
                     method_card,
@@ -3094,7 +3329,7 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                 draw_text(
                     &rt,
                     &dwrite,
-                    "Escolha capturar uma área da tela ou abrir uma imagem salva.",
+                    "Use a tela, a câmera ou uma imagem salva.",
                     RectF::new(
                         method_card.left + s(16.0),
                         method_card.top + s(42.0),
@@ -3110,29 +3345,44 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                     false,
                 );
 
+                let camera_on = state.camera.is_some();
+                let camera_option = if camera_on {
+                    (
+                        HitId::ReaderCamera,
+                        "Câmera ligada",
+                        "Clique para desligar a câmera",
+                        CAMERA_ACCENT,
+                    )
+                } else {
+                    (
+                        HitId::ReaderCamera,
+                        "Usar Câmera",
+                        "Aponte o QR Code para a webcam do computador",
+                        CAMERA_ACCENT,
+                    )
+                };
                 let reader_opts = [
                     (
                         HitId::ReaderSelectArea,
                         "Selecionar Área",
                         "Capture um trecho de qualquer monitor na tela",
                         C_EMERALD,
-                        true,
                     ),
+                    camera_option,
                     (
                         HitId::ReaderOpenFile,
                         "Abrir Arquivo",
                         "Selecione uma imagem PNG, JPG, BMP, WebP ou GIF",
                         C_PRIMARY,
-                        false,
                     ),
                 ];
 
-                for (id, title, subtitle, accent_hex, is_area) in reader_opts {
+                for (id, title, subtitle, accent_hex) in reader_opts {
                     let Some(hr) = state.hit_rects.iter().find(|r| r.id == id) else {
                         continue;
                     };
                     let rc = hr.rect;
-                    let hov = state.hovered == Some(id);
+                    let hov = state.hovered == Some(id) || (camera_on && id == HitId::ReaderCamera);
                     let accent = hex_color(accent_hex, 1.0);
                     fill_and_stroke_round_rect(
                         &rt,
@@ -3157,10 +3407,10 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                         hex_color(accent_hex, 0.42),
                         1.0,
                     );
-                    if is_area {
-                        draw_area_capture_icon(&rt, ico_rc, accent);
-                    } else {
-                        draw_open_file_icon(&rt, ico_rc, accent);
+                    match id {
+                        HitId::ReaderSelectArea => draw_area_capture_icon(&rt, ico_rc, accent),
+                        HitId::ReaderCamera => draw_camera_icon(&rt, ico_rc, accent),
+                        _ => draw_open_file_icon(&rt, ico_rc, accent),
                     }
 
                     let txt_left = ico_rc.right + s(14.0);
@@ -3168,7 +3418,7 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                         &rt,
                         &dwrite,
                         title,
-                        RectF::new(txt_left, rc.top + s(18.0), rc.right - s(16.0), rc.top + s(44.0)),
+                        RectF::new(txt_left, rc.top + s(13.0), rc.right - s(16.0), rc.top + s(39.0)),
                         "Segoe UI",
                         s(16.0),
                         TextWeight::Bold,
@@ -3181,7 +3431,7 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                         &rt,
                         &dwrite,
                         subtitle,
-                        RectF::new(txt_left, rc.top + s(44.0), rc.right - s(16.0), rc.bottom - s(14.0)),
+                        RectF::new(txt_left, rc.top + s(39.0), rc.right - s(16.0), rc.bottom - s(8.0)),
                         "Segoe UI",
                         s(12.0),
                         TextWeight::Normal,
@@ -3192,13 +3442,13 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                     );
                 }
 
-                // 3rd "fake" (informational, non-clickable) option card: Ctrl+V hint
+                // 4th "fake" (informational, non-clickable) option card: Ctrl+V hint
                 if let Some(open_hr) = state.hit_rects.iter().find(|r| r.id == HitId::ReaderOpenFile) {
                     let hint_rc = RectF::xywh(
                         open_hr.rect.left,
-                        open_hr.rect.bottom + s(12.0),
+                        open_hr.rect.bottom + s(10.0),
                         open_hr.rect.width(),
-                        s(92.0),
+                        s(84.0),
                     );
                     fill_and_stroke_round_rect(
                         &rt,
@@ -3318,7 +3568,11 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
                     );
                 }
 
-                if let Some(ref parsed) = state.reader_result {
+                if camera_on {
+                    draw_camera_live(&rt, &dwrite, state, result_card);
+                } else if let Some(err) = state.camera_error {
+                    draw_camera_notice(&rt, &dwrite, state, result_card, err);
+                } else if let Some(ref parsed) = state.reader_result {
                     let (badge_txt, badge_hex) = parsed.badge();
                     let badge_rc = RectF::xywh(
                         result_card.left + s(16.0),
@@ -3973,6 +4227,290 @@ fn render_main_window(state: &mut AppState, cw: i32, ch: i32, dest_hdc: HDC) {
         }
 
         state.canvas.end_frame(dest_hdc, cw, ch);
+    }
+}
+
+/// Right column of the reader while the camera is on: live preview, framing guide and controls.
+unsafe fn draw_camera_live(
+    rt: &ID2D1RenderTarget,
+    dwrite: &IDWriteFactory,
+    state: &AppState,
+    card: RectF,
+) {
+    let s = |px: f32| state.s(px);
+    unsafe {
+        draw_text(
+            rt,
+            dwrite,
+            "Câmera",
+            RectF::new(card.left + s(16.0), card.top + s(14.0), card.right - s(120.0), card.top + s(42.0)),
+            "Segoe UI",
+            s(16.0),
+            TextWeight::Bold,
+            hex_color(C_TEXT, 1.0),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        draw_text(
+            rt,
+            dwrite,
+            "As imagens são processadas só neste computador e não são gravadas.",
+            RectF::new(card.left + s(16.0), card.top + s(42.0), card.right - s(16.0), card.top + s(66.0)),
+            "Segoe UI",
+            s(12.0),
+            TextWeight::Normal,
+            hex_color(C_MUTED, 1.0),
+            TextAlign::Left,
+            true,
+            false,
+        );
+
+        let view = RectF::new(
+            card.left + s(16.0),
+            card.top + s(76.0),
+            card.right - s(16.0),
+            card.bottom - s(68.0),
+        );
+        fill_round_rect(rt, view, s(10.0), hex_color(C_INPUT_BG, 1.0));
+        if let Some(ref frame) = state.camera_frame {
+            let live_rc = RectF::xywh(card.right - s(102.0), card.top + s(16.0), s(86.0), s(22.0));
+            fill_round_rect(rt, live_rc, s(7.0), hex_color(C_DANGER, 0.2));
+            let dot = RectF::xywh(live_rc.left + s(10.0), live_rc.top + s(7.5), s(7.0), s(7.0));
+            fill_round_rect(rt, dot, s(3.5), hex_color(C_DANGER, 1.0));
+            draw_text(
+                rt,
+                dwrite,
+                "AO VIVO",
+                RectF::new(live_rc.left + s(22.0), live_rc.top, live_rc.right, live_rc.bottom),
+                "Segoe UI",
+                s(10.5),
+                TextWeight::Bold,
+                hex_color(0xFCA5A5, 1.0),
+                TextAlign::Left,
+                true,
+                false,
+            );
+
+            draw_camera_frame(rt, frame, view, s(10.0));
+            draw_framing_guide(rt, view, s(1.0));
+        }
+        draw_round_rect(rt, view, s(10.0), hex_color(C_BORDER_BRIGHT, 1.0), 1.0);
+
+        let status = if state.camera_frame.is_some() {
+            "Procurando QR Code..."
+        } else {
+            "Ligando a câmera..."
+        };
+        let status_rc = RectF::xywh(
+            (view.left + view.right) * 0.5 - s(100.0),
+            view.bottom - s(42.0),
+            s(200.0),
+            s(30.0),
+        );
+        fill_round_rect(rt, status_rc, s(15.0), hex_color(0x0B1220, 0.86));
+        draw_text(
+            rt,
+            dwrite,
+            status,
+            status_rc,
+            "Segoe UI",
+            s(12.5),
+            TextWeight::SemiBold,
+            hex_color(C_TEXT, 1.0),
+            TextAlign::Center,
+            true,
+            false,
+        );
+
+        let Some(stop) = state.hit_rects.iter().find(|r| r.id == HitId::ReaderCameraStop) else {
+            return;
+        };
+        let button_fill = |id: HitId| {
+            let hovered = state.hovered == Some(id);
+            hex_color(if hovered { C_SURFACE_HOVER } else { C_INPUT_BG }, 1.0)
+        };
+        fill_and_stroke_round_rect(
+            rt,
+            stop.rect,
+            s(9.0),
+            button_fill(HitId::ReaderCameraStop),
+            hex_color(C_BORDER_BRIGHT, 1.0),
+            1.1,
+        );
+        draw_text(
+            rt,
+            dwrite,
+            "Parar câmera",
+            stop.rect,
+            "Segoe UI",
+            s(12.5),
+            TextWeight::Bold,
+            hex_color(C_TEXT, 1.0),
+            TextAlign::Center,
+            true,
+            false,
+        );
+
+        if let Some(device) = state.camera_devices.get(state.camera_active) {
+            let rc = camera_name_rect(card, stop.rect, s(1.0));
+            let can_pick = state.camera_devices.len() > 1;
+            if can_pick {
+                fill_and_stroke_round_rect(
+                    rt,
+                    rc,
+                    s(9.0),
+                    button_fill(HitId::ReaderCameraPick),
+                    hex_color(C_BORDER_BRIGHT, 1.0),
+                    1.1,
+                );
+                draw_text(
+                    rt,
+                    dwrite,
+                    "▾",
+                    RectF::new(rc.right - s(34.0), rc.top, rc.right - s(8.0), rc.bottom),
+                    "Segoe UI",
+                    s(14.0),
+                    TextWeight::Bold,
+                    hex_color(C_MUTED, 1.0),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+            }
+            let text_rc = if can_pick {
+                RectF::new(rc.left + s(14.0), rc.top, rc.right - s(36.0), rc.bottom)
+            } else {
+                rc
+            };
+            draw_text(
+                rt,
+                dwrite,
+                &device.name,
+                text_rc,
+                "Segoe UI",
+                s(12.5),
+                TextWeight::SemiBold,
+                hex_color(if can_pick { C_TEXT } else { C_MUTED }, 1.0),
+                TextAlign::Left,
+                true,
+                false,
+            );
+        }
+    }
+}
+
+/// Four corner brackets showing where to hold the QR Code.
+unsafe fn draw_framing_guide(rt: &ID2D1RenderTarget, view: RectF, unit: f32) {
+    let half = view.width().min(view.height()) * 0.36;
+    let cx = (view.left + view.right) * 0.5;
+    let cy = (view.top + view.bottom) * 0.5 - 8.0 * unit;
+    let arm = 30.0 * unit;
+    let t = 2.0 * unit;
+    let color = hex_color(C_EMERALD_HOVER, 1.0);
+    for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (x, y) = (cx + sx * half, cy + sy * half);
+        let (x2, y2) = (x - sx * arm, y - sy * arm);
+        let horizontal = RectF::new(x.min(x2) - t, y - t, x.max(x2) + t, y + t);
+        let vertical = RectF::new(x - t, y.min(y2) - t, x + t, y.max(y2) + t);
+        unsafe {
+            fill_round_rect(rt, horizontal, t, color);
+            fill_round_rect(rt, vertical, t, color);
+        }
+    }
+}
+
+/// Right column of the reader when the camera could not be used: reason + next step.
+unsafe fn draw_camera_notice(
+    rt: &ID2D1RenderTarget,
+    dwrite: &IDWriteFactory,
+    state: &AppState,
+    card: RectF,
+    err: CameraError,
+) {
+    let s = |px: f32| state.s(px);
+    unsafe {
+        let area = card.inset(s(24.0), s(24.0));
+        fill_and_stroke_round_rect(
+            rt,
+            area,
+            s(12.0),
+            hex_color(C_INPUT_BG, 0.65),
+            hex_color(C_BORDER, 0.65),
+            1.0,
+        );
+        let mid = (card.top + card.bottom) * 0.5;
+        let icon_rc = RectF::xywh(
+            (area.left + area.right) * 0.5 - s(32.0),
+            mid - s(130.0),
+            s(64.0),
+            s(64.0),
+        );
+        fill_and_stroke_round_rect(
+            rt,
+            icon_rc,
+            s(16.0),
+            hex_color(C_AMBER, 0.14),
+            hex_color(C_AMBER, 0.45),
+            1.0,
+        );
+        draw_camera_icon(rt, icon_rc, hex_color(C_AMBER, 1.0));
+        draw_text(
+            rt,
+            dwrite,
+            err.title(),
+            RectF::new(area.left, mid - s(52.0), area.right, mid - s(22.0)),
+            "Segoe UI",
+            s(16.0),
+            TextWeight::Bold,
+            hex_color(C_TEXT, 1.0),
+            TextAlign::Center,
+            true,
+            false,
+        );
+        draw_text(
+            rt,
+            dwrite,
+            &err.message(),
+            RectF::new(area.left + s(40.0), mid - s(18.0), area.right - s(40.0), mid + s(48.0)),
+            "Segoe UI",
+            s(13.0),
+            TextWeight::Normal,
+            hex_color(C_MUTED, 1.0),
+            TextAlign::Center,
+            true,
+            true,
+        );
+
+        if let Some(help) = state.hit_rects.iter().find(|r| r.id == HitId::ReaderCameraHelp) {
+            let hovered = state.hovered == Some(HitId::ReaderCameraHelp);
+            fill_and_stroke_round_rect(
+                rt,
+                help.rect,
+                s(9.0),
+                hex_color(if hovered { C_PRIMARY_HOVER } else { C_PRIMARY }, 1.0),
+                hex_color(C_PRIMARY_HOVER, 1.0),
+                1.1,
+            );
+            let label = if err == CameraError::Blocked {
+                "Abrir configurações da câmera"
+            } else {
+                "Tentar novamente"
+            };
+            draw_text(
+                rt,
+                dwrite,
+                label,
+                help.rect,
+                "Segoe UI",
+                s(12.5),
+                TextWeight::Bold,
+                hex_color(C_TEXT, 1.0),
+                TextAlign::Center,
+                true,
+                false,
+            );
+        }
     }
 }
 

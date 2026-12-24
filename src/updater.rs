@@ -48,6 +48,7 @@ const REG_VALUE_MINIMIZE_TO_TRAY: &str = "MinimizeToTrayOnClose";
 const REG_VALUE_START_WITH_WINDOWS: &str = "StartWithWindows";
 const REG_VALUE_MAIN_CARDS_MASK: &str = "VisibleMainCardsMask";
 const REG_VALUE_CARD_ORDER: &str = "CardOrder";
+const REG_VALUE_CAMERA: &str = "PreferredCamera";
 const REG_RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const REG_RUN_VALUE_NAME: &str = "QrGen";
 const INTERNET_SCHEME_HTTPS: i32 = 2;
@@ -282,6 +283,15 @@ fn write_reg_string(value_name: &str, value: &str) {
         );
         RegCloseKey(hkey);
     }
+}
+
+/// Device link of the camera last chosen by the user in the reader.
+pub fn load_preferred_camera() -> Option<String> {
+    read_reg_string(REG_VALUE_CAMERA)
+}
+
+pub fn save_preferred_camera(link: &str) {
+    write_reg_string(REG_VALUE_CAMERA, link);
 }
 
 pub fn load_last_update_check() -> u64 {

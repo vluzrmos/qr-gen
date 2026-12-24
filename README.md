@@ -19,7 +19,8 @@ Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (~587 KB de ex
 ## Recursos
 
 - **Leitura de QR Code (`Ler QR Code`):**
-  - Tela dedicada com opções de **Selecionar Área** (captura multi-monitor da tela com arraste), **Abrir Arquivo** (`PNG`, `JPG`, `BMP`, `WebP`, `GIF`) e card informativo indicando colagem direta da área de transferência via **`Ctrl+V`**.
+  - Tela dedicada com opções de **Selecionar Área** (captura multi-monitor da tela com arraste), **Usar Câmera** (leitura ao vivo pela webcam), **Abrir Arquivo** (`PNG`, `JPG`, `BMP`, `WebP`, `GIF`) e card informativo indicando colagem direta da área de transferência via **`Ctrl+V`**.
+  - **Câmera com privacidade:** só liga quando você clica e desliga ao ler um código, parar, sair da tela, minimizar ou ocultar o app. As imagens são processadas na memória do computador, sem gravação nem envio. Com mais de uma câmera, um seletor permite trocar, e o app lembra a última escolhida. Câmeras virtuais, como a do OBS, também funcionam.
   - Exibe o conteúdo decodificado com opções de **Copiar** (inclusive trecho selecionado), **Salvar** em texto e ações inteligentes diretas conforme o formato detectado: **Links** (*Abrir no navegador*), **Telefone** (*Ligar*), **Wi-Fi** (*Adicionar Wi-Fi* direto no Windows), **E-mail**, **SMS**, **Mapa/GPS**, **Contato (`.vcf`)**, **Evento (`.ics`)** e **PIX**.
 - **Galeria personalizável com card `Outros` fixo e reordenação animada:**
   - Tela inicial com os cards principais (**Ler QR Code**, **URL / Link**, **Wi-Fi**, **Contato**, **Texto**, **PIX**, **WhatsApp** e **Outros** fixo ao final).
@@ -144,6 +145,12 @@ O projeto inclui testes automatizados que validam a geração e o escape de todo
 cargo test
 ```
 
+Com uma webcam conectada, este teste opcional liga a câmera por alguns segundos e mostra apenas medidas (resolução e quadros por segundo):
+
+```powershell
+cargo test real_camera -- --ignored --nocapture
+```
+
 ## Estrutura do projeto
 
 ```text
@@ -162,6 +169,8 @@ cargo test
 │   ├── payload.rs         # Builders e validação dos 12 tipos de QR Code (PIX CRC16, vCard, Wi-Fi, etc.)
 │   ├── qr_render.rs       # Geração de matriz QR, SVG otimizado, tamanho mínimo e rasterização
 │   ├── qr_read.rs         # Decodificação (arquivo/captura/clipboard) e parser + ações inteligentes
+│   ├── camera.rs          # Captura da webcam (Media Foundation) e leitura ao vivo em segundo plano
+│   ├── camera_dshow.rs    # Câmeras virtuais via DirectShow (OBS Virtual Camera e similares)
 │   ├── capture.rs         # Overlay multi-monitor de captura de área da tela
 │   ├── export.rs          # Salvar SVG/PNG/JPG e copiar imagem (CF_DIB + PNG) / código SVG
 │   ├── d2d_ui.rs          # Canvas offscreen Direct2D + DirectWrite, ícones vetoriais e prévia QR
