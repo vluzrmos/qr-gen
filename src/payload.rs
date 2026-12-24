@@ -624,6 +624,12 @@ fn build_vcard(form: &FormData) -> Result<String, PayloadHint> {
     Ok(out)
 }
 
+/// EMV TLV lengths are two decimal digits, so no value may exceed 99 bytes.
+const EMV_MAX_VALUE_LEN: usize = 99;
+/// Two-digit id + two-digit length.
+const EMV_TLV_HEADER_LEN: usize = 4;
+const PIX_MAX_CENTS: u64 = 999_999_999;
+
 fn emv_tlv(id: &str, value: &str) -> String {
     format!("{id}{:02}{value}", value.len())
 }
@@ -669,6 +675,56 @@ pub fn crc16_ccitt(bytes: &[u8]) -> u16 {
     crc
 }
 
+/// Parses a Brazilian currency amount into cents, without going through floating point.
+///
+/// `,` is always the decimal separator and `.` groups thousands (`1.234,56`, `1.000`). A single
+/// `.` followed by up to two digits is also accepted as decimal (`25.50`). Anything else is
+/// ambiguous and returns `None` instead of guessing the amount to charge.
+fn parse_brl_cents(raw: &str) -> Option<u64> {
+    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let number = compact.strip_prefix("R$").unwrap_or(&compact);
+
+    let (int_part, dec_part) = if let Some(parts) = number.split_once(',') {
+        parts
+    } else {
+        match number.split_once('.') {
+            Some((int, dec)) if dec.len() <= 2 => (int, dec),
+            _ => (number, ""),
+        }
+    };
+
+    let all_digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if dec_part.len() > 2 || !all_digits(dec_part) || (int_part.is_empty() && dec_part.is_empty()) {
+        return None;
+    }
+
+    let mut groups = int_part.split('.');
+    let first = groups.next()?;
+    let mut int_digits = first.to_string();
+    if !all_digits(first) {
+        return None;
+    }
+    if int_part.contains('.') {
+        if !(1..=3).contains(&first.len()) || first.starts_with('0') {
+            return None;
+        }
+        for group in groups {
+            if group.len() != 3 || !all_digits(group) {
+                return None;
+            }
+            int_digits.push_str(group);
+        }
+    }
+
+    let reais: u64 = if int_digits.is_empty() {
+        0
+    } else {
+        int_digits.parse().ok()?
+    };
+    let cents: u64 = format!("{dec_part:0<2}").parse().ok()?;
+    reais.checked_mul(100)?.checked_add(cents)
+}
+
 fn build_pix(
     key: &str,
     name: &str,
@@ -699,20 +755,22 @@ fn build_pix(
     let amount_str = if amount.trim().is_empty() {
         None
     } else {
-        let normalized = amount
-            .trim()
-            .replace("R$", "")
-            .replace(' ', "")
-            .replace(',', ".");
-        let val: f64 = normalized.parse().map_err(|_| {
-            PayloadHint::Invalid("Valor do PIX inválido. Use formato numérico (ex: 25.50).".into())
+        let cents = parse_brl_cents(amount).ok_or_else(|| {
+            PayloadHint::Invalid(
+                "Valor do PIX inválido. Use o formato 1.234,56 (ex: 25,50).".into(),
+            )
         })?;
-        if !val.is_finite() || val <= 0.0 || val > 9_999_999.99 {
+        if cents == 0 {
             return Err(PayloadHint::Invalid(
                 "Valor do PIX deve ser maior que zero.".into(),
             ));
         }
-        Some(format!("{val:.2}"))
+        if cents > PIX_MAX_CENTS {
+            return Err(PayloadHint::Invalid(
+                "Valor do PIX acima do máximo suportado (R$ 9.999.999,99).".into(),
+            ));
+        }
+        Some(format!("{}.{:02}", cents / 100, cents % 100))
     };
 
     let txid_raw = txid.trim();
@@ -732,9 +790,24 @@ fn build_pix(
     };
 
     let mut mai = emv_tlv("00", "br.gov.bcb.pix");
+    // Field 26 holds GUI + key + description and its length is encoded in two digits.
+    let key_room = EMV_MAX_VALUE_LEN - mai.len() - EMV_TLV_HEADER_LEN;
+    if key_clean.len() > key_room {
+        return Err(PayloadHint::Invalid(format!(
+            "Chave PIX muito longa (máximo de {key_room} caracteres)."
+        )));
+    }
     mai.push_str(&emv_tlv("01", key_clean));
     let desc_clean: String = strip_accents_ascii(desc.trim()).chars().take(50).collect();
     if !desc_clean.is_empty() {
+        let desc_room = EMV_MAX_VALUE_LEN.saturating_sub(mai.len() + EMV_TLV_HEADER_LEN);
+        if desc_clean.len() > desc_room {
+            return Err(PayloadHint::Invalid(if desc_room == 0 {
+                "Esta chave PIX não deixa espaço para descrição. Remova a descrição.".into()
+            } else {
+                format!("Descrição muito longa para esta chave PIX (máximo de {desc_room} caracteres).")
+            }));
+        }
         mai.push_str(&emv_tlv("02", &desc_clean));
     }
 
@@ -1131,6 +1204,51 @@ mod tests {
             f.build_payload(QrKind::Pix).unwrap(),
             "00020126360014br.gov.bcb.pix0114+5511999998888520400005303986540510.005802BR5913Fulano de Tal6009Sao Paulo62070503***6304A468"
         );
+    }
+
+    #[test]
+    fn parses_pix_amounts_in_brazilian_format() {
+        for (raw, cents) in [
+            ("10,00", 1_000),
+            ("25.50", 2_550),
+            ("25,5", 2_550),
+            ("1000", 100_000),
+            ("1.000", 100_000),
+            ("1.234,56", 123_456),
+            ("R$ 1.234.567,89", 123_456_789),
+            (",50", 50),
+            ("10,", 1_000),
+            ("0,29", 29),
+        ] {
+            assert_eq!(parse_brl_cents(raw), Some(cents), "{raw}");
+        }
+        for raw in [
+            "", ",", ".", "abc", "-5,00", "1e3", "1,000", "1,234.56", "1.23,45", "0.500",
+            "12.34.567", "1000.000", "1,2,3", "99999999999999999999",
+        ] {
+            assert_eq!(parse_brl_cents(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn pix_description_never_overflows_merchant_account_field() {
+        let uuid = "123e4567-e89b-12d3-a456-426614174000";
+        let build = |key: &str, desc: &str| build_pix(key, "Fulano", "Recife", "1.000", "", desc);
+
+        let payload = build(uuid, &"x".repeat(37)).unwrap();
+        assert!(payload.starts_with("0002012699"));
+        assert!(matches!(
+            crate::qr_read::parse_qr_content(&payload),
+            crate::qr_read::ParsedQrContent::Pix { amount: Some(ref a), .. } if a == "1000.00"
+        ));
+
+        assert!(matches!(
+            build(uuid, &"x".repeat(38)),
+            Err(PayloadHint::Invalid(ref m)) if m.contains("37")
+        ));
+        assert!(build(&"k".repeat(77), "").is_ok());
+        assert!(matches!(build(&"k".repeat(77), "x"), Err(PayloadHint::Invalid(_))));
+        assert!(matches!(build(&"k".repeat(78), ""), Err(PayloadHint::Invalid(_))));
     }
 
     #[test]

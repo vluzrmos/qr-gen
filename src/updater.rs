@@ -799,6 +799,19 @@ pub fn verify_sha256(data: &[u8], expected_hex: &str) -> bool {
     actual.eq_ignore_ascii_case(expected_hex.trim())
 }
 
+/// Resolves the published hash for `asset_name`. An update must never be installed unverified,
+/// so a missing checksums file or entry is an error rather than a skipped check.
+fn expected_checksum(status: u32, body: &[u8], asset_name: &str) -> Result<String, String> {
+    if status != 200 {
+        return Err(format!(
+            "Não foi possível baixar o SHA256SUMS.txt (HTTP {status}). A atualização foi cancelada."
+        ));
+    }
+    find_checksum_for_file(&String::from_utf8_lossy(body), asset_name).ok_or_else(|| {
+        format!("O SHA256SUMS.txt não contém o hash de {asset_name}. A atualização foi cancelada.")
+    })
+}
+
 pub fn apply_update(info: &UpdateInfo) -> Result<bool, String> {
     let installed = is_installed_mode();
     let (asset_name, download_url) = if installed {
@@ -815,6 +828,13 @@ pub fn apply_update(info: &UpdateInfo) -> Result<bool, String> {
         (PORTABLE_ASSET_NAME, url)
     };
 
+    let sums_url = info
+        .checksums_url
+        .as_deref()
+        .ok_or_else(|| "A release não contém o arquivo SHA256SUMS.txt.".to_string())?;
+    let sums_resp = winhttp_get(sums_url, None, false)?;
+    let expected_hash = expected_checksum(sums_resp.status, &sums_resp.body, asset_name)?;
+
     let bin_resp = winhttp_get(download_url, None, false)?;
     if bin_resp.status != 200 || bin_resp.body.is_empty() {
         return Err(format!(
@@ -823,19 +843,10 @@ pub fn apply_update(info: &UpdateInfo) -> Result<bool, String> {
         ));
     }
 
-    if let Some(ref sums_url) = info.checksums_url {
-        let sums_resp = winhttp_get(sums_url, None, false)?;
-        if sums_resp.status == 200 {
-            let sums_text = String::from_utf8_lossy(&sums_resp.body);
-            if let Some(expected_hash) = find_checksum_for_file(&sums_text, asset_name) {
-                if !verify_sha256(&bin_resp.body, &expected_hash) {
-                    return Err(
-                        "Falha na verificação de integridade (SHA-256) do arquivo baixado."
-                            .to_string(),
-                    );
-                }
-            }
-        }
+    if !verify_sha256(&bin_resp.body, &expected_hash) {
+        return Err(
+            "Falha na verificação de integridade (SHA-256) do arquivo baixado.".to_string(),
+        );
     }
 
     if installed {
@@ -1185,6 +1196,23 @@ mod tests {
             find_checksum_for_file(&sums, PORTABLE_ASSET_NAME).as_deref(),
             Some(actual.as_str())
         );
+    }
+
+    #[test]
+    fn refuses_update_without_published_checksum() {
+        let hash = "a".repeat(64);
+        let sums = format!("{hash}  {PORTABLE_ASSET_NAME}\n");
+        assert_eq!(
+            expected_checksum(200, sums.as_bytes(), PORTABLE_ASSET_NAME),
+            Ok(hash)
+        );
+        assert!(expected_checksum(404, sums.as_bytes(), PORTABLE_ASSET_NAME).is_err());
+        assert!(expected_checksum(200, sums.as_bytes(), INSTALLER_ASSET_NAME).is_err());
+        assert!(expected_checksum(200, b"", PORTABLE_ASSET_NAME).is_err());
+
+        let mut info = build_fallback_update_info("v99.0.0");
+        info.checksums_url = None;
+        assert!(apply_update(&info).unwrap_err().contains("SHA256SUMS.txt"));
     }
 
     #[test]

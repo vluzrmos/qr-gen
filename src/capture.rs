@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IDC_CROSS, LoadCursorW, MSG,
-    PM_NOREMOVE, PeekMessageW, RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+    PM_NOREMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SetForegroundWindow,
     SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
@@ -158,8 +158,13 @@ pub fn select_screen_region() -> Option<GrayImage> {
             InvalidateRect(hwnd, null(), 0);
 
             let mut msg: MSG = std::mem::zeroed();
+            let mut quit_code: Option<i32> = None;
             while !state.done {
-                if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                let got = GetMessageW(&mut msg, null_mut(), 0, 0);
+                if got <= 0 {
+                    if got == 0 {
+                        quit_code = Some(msg.wParam as i32);
+                    }
                     break;
                 }
                 TranslateMessage(&msg);
@@ -173,6 +178,11 @@ pub fn select_screen_region() -> Option<GrayImage> {
                 if GetMessageW(&mut msg, hwnd, 0, 0) <= 0 {
                     break;
                 }
+            }
+
+            // This nested loop consumed WM_QUIT: hand it back so the main loop also exits.
+            if let Some(code) = quit_code {
+                PostQuitMessage(code);
             }
 
             if state.confirmed {

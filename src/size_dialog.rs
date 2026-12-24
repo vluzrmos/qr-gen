@@ -16,7 +16,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EN_CHANGE, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GetClientRect, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IDC_ARROW, IDC_HAND, LoadCursorW, MSG,
-    PM_NOREMOVE, PeekMessageW, RegisterClassExW, SW_SHOW, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    PM_NOREMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageW,
     SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WNDCLASSEXW,
@@ -427,8 +428,13 @@ pub fn show_size_dialog(
         InvalidateRect(hwnd, null(), 0);
 
         let mut msg: MSG = std::mem::zeroed();
+        let mut quit_code: Option<i32> = None;
         while !state.done {
-            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+            let got = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if got <= 0 {
+                if got == 0 {
+                    quit_code = Some(msg.wParam as i32);
+                }
                 break;
             }
             if msg.message == WM_KEYDOWN {
@@ -466,6 +472,11 @@ pub fn show_size_dialog(
             if GetMessageW(&mut msg, hwnd, 0, 0) <= 0 {
                 break;
             }
+        }
+
+        // This nested loop consumed WM_QUIT: hand it back so the main loop also exits.
+        if let Some(code) = quit_code {
+            PostQuitMessage(code);
         }
 
         DeleteObject(state.input_brush);

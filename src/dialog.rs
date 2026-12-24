@@ -20,7 +20,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, GetClientRect,
     GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HICON,
     IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW, MSG,
-    PM_NOREMOVE, PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW, SendMessageW, SetCursor,
+    PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SW_SHOW,
+    SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     TranslateMessage, WM_APP, WM_CLOSE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFONT,
@@ -585,8 +586,13 @@ fn run_dialog(
         }
 
         let mut msg: MSG = std::mem::zeroed();
+        let mut quit_code: Option<i32> = None;
         while !state.done {
-            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+            let got = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if got <= 0 {
+                if got == 0 {
+                    quit_code = Some(msg.wParam as i32);
+                }
                 break;
             }
 
@@ -627,6 +633,11 @@ fn run_dialog(
             if GetMessageW(&mut msg, hwnd, 0, 0) <= 0 {
                 break;
             }
+        }
+
+        // This nested loop consumed WM_QUIT: hand it back so the main loop also exits.
+        if let Some(code) = quit_code {
+            PostQuitMessage(code);
         }
 
         DeleteObject(state.bg_brush);
