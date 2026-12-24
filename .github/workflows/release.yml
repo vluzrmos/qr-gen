@@ -110,10 +110,12 @@ jobs:
   # Abre o PR da nova versão em microsoft/winget-pkgs a partir do fork do dono.
   # Requer o secret WINGET_TOKEN (PAT classic com escopo public_repo).
   # Só roda em tags de release estáveis (exclui pre-releases como v0.3.0-rc.1).
+  # Desativado até o pacote inicial ser aceito (microsoft/winget-pkgs#499327).
+  # Para ativar, crie a variável de repositório WINGET_ENABLED com o valor true.
   publish-winget:
     name: Publish to winget
     needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    if: vars.WINGET_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     steps:
       - name: Submit new version to winget-pkgs
