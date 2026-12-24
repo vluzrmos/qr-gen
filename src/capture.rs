@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::win_util::to_wide;
+use crate::win_util::{set_window_transitions, to_wide};
 
 static REGISTER_OVERLAY_CLASS: Once = Once::new();
 const OVERLAY_CLASS_NAME: &str = "QrGenCaptureOverlayClass";
@@ -153,6 +153,8 @@ pub fn select_screen_region() -> Option<GrayImage> {
                 (&mut *state as *mut OverlayState) as isize,
             );
 
+            // The overlay is a still of the screen: fading it in or out would only blur the content.
+            set_window_transitions(hwnd, false);
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
             InvalidateRect(hwnd, null(), 0);

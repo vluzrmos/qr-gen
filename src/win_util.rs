@@ -6,7 +6,8 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmFlush,
+    DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
@@ -21,7 +22,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DI_NORMAL, DrawIconEx, HICON, ICONINFO, SW_SHOWNORMAL,
+    CreateIconIndirect, DI_NORMAL, DrawIconEx, HICON, ICONINFO, SW_HIDE, SW_SHOWNORMAL, ShowWindow,
 };
 
 const CF_UNICODETEXT: u32 = 13;
@@ -450,5 +451,30 @@ pub fn create_badged_tray_icon(base_icon: HICON) -> HICON {
         DeleteObject(hbm_color);
         DeleteObject(hbm_mask);
         hicon
+    }
+}
+
+/// Turns the system fade played when a window is shown or hidden on or off.
+pub fn set_window_transitions(hwnd: HWND, enabled: bool) {
+    let disabled = i32::from(!enabled);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            &disabled as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// Hides a window and only returns once it is really gone from the screen, so a screenshot taken
+/// next never contains it. Transitions stay disabled until `set_window_transitions(hwnd, true)`.
+pub fn hide_window_immediately(hwnd: HWND) {
+    set_window_transitions(hwnd, false);
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+        // The first flush may finish a frame composed before the hide; the second one cannot.
+        DwmFlush();
+        DwmFlush();
     }
 }

@@ -47,8 +47,8 @@ use crate::tray::{
 };
 use crate::updater;
 use crate::win_util::{
-    apply_dark_titlebar, copy_text_to_clipboard, open_image_file_dialog, pick_color_dialog,
-    save_text_file_dialog, to_wide,
+    apply_dark_titlebar, copy_text_to_clipboard, hide_window_immediately, open_image_file_dialog,
+    pick_color_dialog, save_text_file_dialog, set_window_transitions, to_wide,
 };
 
 static REGISTER_MAIN_CLASS: Once = Once::new();
@@ -2262,15 +2262,13 @@ fn handle_click(state: &mut AppState, id: HitId) {
             }
         },
         HitId::ReaderSelectArea => {
-            unsafe {
-                ShowWindow(state.hwnd, SW_HIDE);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(140));
+            hide_window_immediately(state.hwnd);
             let captured = capture::select_screen_region();
             unsafe {
                 ShowWindow(state.hwnd, SW_SHOW);
                 SetForegroundWindow(state.hwnd);
             }
+            set_window_transitions(state.hwnd, true);
             if let Some(gray) = captured {
                 let res = qr_read::decode_qr_from_gray(&gray)
                     .ok_or_else(|| "Nenhum QR Code foi encontrado na área selecionada.".to_string());
