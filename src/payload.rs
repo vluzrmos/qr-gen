@@ -95,41 +95,6 @@ impl QrKind {
         }
     }
 
-    pub fn badge(self) -> &'static str {
-        match self {
-            QrKind::Url => "HTTPS",
-            QrKind::Wifi => "WIFI",
-            QrKind::Contact => "VCARD",
-            QrKind::Text => "TEXTO",
-            QrKind::Pix => "BR CODE",
-            QrKind::WhatsApp => "WA.ME",
-            QrKind::Email => "MAILTO",
-            QrKind::Phone => "TEL",
-            QrKind::Sms => "SMSTO",
-            QrKind::Geo => "GEO",
-            QrKind::Event => "VEVENT",
-            QrKind::Totp => "OTPAUTH",
-        }
-    }
-
-    /// Accent color in `0xRRGGBB`.
-    pub fn accent_rgb(self) -> (u8, u8, u8) {
-        match self {
-            QrKind::Url => (0x0E, 0xA5, 0xE9),      // sky-500
-            QrKind::Wifi => (0x10, 0xB9, 0x81),     // emerald-500
-            QrKind::Contact => (0x8B, 0x5C, 0xF6),  // violet-500
-            QrKind::Text => (0xA8, 0x55, 0xF7),     // purple-500
-            QrKind::Pix => (0x14, 0xB8, 0xA6),      // teal-500
-            QrKind::WhatsApp => (0x22, 0xC5, 0x5E), // green-500
-            QrKind::Email => (0x3B, 0x82, 0xF6),    // blue-500
-            QrKind::Phone => (0x06, 0xB6, 0xD4),    // cyan-500
-            QrKind::Sms => (0x63, 0x66, 0xF1),      // indigo-500
-            QrKind::Geo => (0xF5, 0x9E, 0x0B),      // amber-500
-            QrKind::Event => (0xEC, 0x48, 0x99),    // pink-500
-            QrKind::Totp => (0xF9, 0x73, 0x16),     // orange-500
-        }
-    }
-
     pub fn default_file_stem(self) -> &'static str {
         match self {
             QrKind::Url => "qrcode-url",

@@ -12,7 +12,6 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::UI::Shell::DragQueryFileW;
 
-use crate::d2d_ui::{C_AMBER, C_EMERALD, C_ORANGE, C_PRIMARY};
 use crate::win_util::{copy_text_to_clipboard, modern_save_file_dialog, open_url, to_wide};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -82,22 +81,6 @@ pub enum ParsedQrContent {
 }
 
 impl ParsedQrContent {
-    pub fn badge(&self) -> (&'static str, u32) {
-        match self {
-            ParsedQrContent::Link { .. } => ("LINK", C_PRIMARY),
-            ParsedQrContent::Wifi(_) => ("WI-FI", C_EMERALD),
-            ParsedQrContent::Phone { .. } => ("TELEFONE", 0x06B6D4),
-            ParsedQrContent::Email { .. } => ("E-MAIL", 0x3B82F6),
-            ParsedQrContent::Sms { .. } => ("SMS", 0x6366F1),
-            ParsedQrContent::Geo { .. } => ("MAPA", C_AMBER),
-            ParsedQrContent::Contact { .. } => ("CONTATO", 0x8B5CF6),
-            ParsedQrContent::Event { .. } => ("EVENTO", 0xEC4899),
-            ParsedQrContent::Pix { .. } => ("PIX", 0x14B8A6),
-            ParsedQrContent::Totp { .. } => ("2FA", C_ORANGE),
-            ParsedQrContent::Text(_) => ("TEXTO", 0xA855F7),
-        }
-    }
-
     pub fn heading(&self) -> String {
         match self {
             ParsedQrContent::Link { .. } => "Link encontrado".into(),

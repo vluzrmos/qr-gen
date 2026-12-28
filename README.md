@@ -6,7 +6,7 @@
 
 **Gerador de QR Code rápido, leve e 100% offline para Windows.**
 
-Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (~587 KB de executável, zero dependências externas, baixíssimo uso de RAM).
+Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (~1,6 MB de executável, zero dependências externas, baixíssimo uso de RAM).
 
 <br />
 
@@ -18,8 +18,9 @@ Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (~587 KB de ex
 
 ## Recursos
 
+- **Visual do Windows 11:** acompanha o tema claro ou escuro, a cor de destaque e o fundo Mica do Windows. Botões, cards e campos também funcionam pelo teclado (`Tab`, `Enter`, `Espaço` e `Esc`). No Windows 10, o fundo é liso.
 - **Leitura de QR Code (`Ler QR Code`):**
-  - Tela dedicada com opções de **Selecionar Área** (captura multi-monitor da tela com arraste), **Usar Câmera** (leitura ao vivo pela webcam), **Abrir Arquivo** (`PNG`, `JPG`, `BMP`, `WebP`, `GIF`) e card informativo indicando colagem direta da área de transferência via **`Ctrl+V`**.
+  - Tela dedicada com opções de **Selecionar Área** (captura multi-monitor da tela com arraste), **Usar Câmera** (leitura ao vivo pela webcam), **Abrir Arquivo** (`PNG`, `JPG`, `BMP`, `WebP`, `GIF`) e **Colar imagem** da área de transferência (**`Ctrl+V`**).
   - **Câmera com privacidade:** só liga quando você clica e desliga ao ler um código, parar, sair da tela, minimizar ou ocultar o app. As imagens são processadas na memória do computador, sem gravação nem envio. Com mais de uma câmera, um seletor permite trocar, e o app lembra a última escolhida. Câmeras virtuais, como a do OBS, também funcionam.
   - Exibe o conteúdo decodificado com opções de **Copiar** (inclusive trecho selecionado), **Salvar** em texto e ações inteligentes diretas conforme o formato detectado: **Links** (*Abrir no navegador*), **Telefone** (*Ligar*), **Wi-Fi** (*Adicionar Wi-Fi* direto no Windows), **E-mail**, **SMS**, **Mapa/GPS**, **Contato (`.vcf`)**, **Evento (`.ics`)** e **PIX**.
 - **Galeria personalizável com card `Outros` fixo e reordenação animada:**
@@ -28,7 +29,7 @@ Escrito em Rust puro com **Win32 + DWM + Direct2D + DirectWrite** (~587 KB de ex
   - **Arraste e solte para reordenar:** segure e arraste os cards (mantendo **Outros** sempre ao final) com animação fluida de movimento e salvamento automático da ordem e visibilidade.
 - **Galeria com 12 tipos de QR Code em cards:**
   - **URL / Link (`HTTPS`)**: prefixo `https://` automático quando omitido.
-  - **Wi-Fi (`WIFI`)**: SSID, senha (com mostrar/ocultar), segurança (`WPA/WPA2`, `WPA3`, `WEP`, `Aberta`) e rede oculta.
+  - **Wi-Fi (`WIFI`)**: SSID, senha (com botão de mostrar/ocultar), segurança (`WPA/WPA2`, `WPA3`, `WEP`, `Aberta`) e rede oculta.
   - **Contato (`vCard 3.0`)**: nome, sobrenome, telefone, e-mail, empresa, cargo e site.
   - **Texto (`TEXTO`)**: texto livre multilinha em UTF-8.
   - **PIX (`BR Code`)**: cobrança estática oficial EMVCo do Banco Central com cálculo automático de **CRC-16/CCITT-FALSE**.
@@ -160,10 +161,13 @@ cargo test real_camera -- --ignored --nocapture
 │   └── setup.iss          # Script Inno Setup do instalador Windows
 ├── assets/
 │   ├── app.ico                    # Ícone multi-resolução embutido no .exe
+│   ├── icon.svg                   # Desenho original do ícone
 │   ├── icon.png                   # Ícone 256×256 para documentação
 │   ├── demo-gallery-generate.gif  # Demonstração da galeria de 12 cards e geração SVG ao vivo
 │   ├── demo-export-sizes.gif      # Demonstração da exportação PNG/JPG/cópia e trava de mínimo
 │   └── demo-offline-tray.gif      # Demonstração do modo 100% offline, systray e updater opcional
+├── scripts/
+│   └── generate-icon.ps1  # Gera app.ico e icon.png a partir do desenho do ícone
 ├── src/
 │   ├── main.rs            # Ponto de entrada, DPI PerMonitorV2, COM e instância única
 │   ├── payload.rs         # Builders e validação dos 12 tipos de QR Code (PIX CRC16, vCard, Wi-Fi, etc.)
@@ -173,13 +177,15 @@ cargo test real_camera -- --ignored --nocapture
 │   ├── camera_dshow.rs    # Câmeras virtuais via DirectShow (OBS Virtual Camera e similares)
 │   ├── capture.rs         # Overlay multi-monitor de captura de área da tela
 │   ├── export.rs          # Salvar SVG/PNG/JPG e copiar imagem (CF_DIB + PNG) / código SVG
-│   ├── d2d_ui.rs          # Canvas offscreen Direct2D + DirectWrite, ícones vetoriais e prévia QR
+│   ├── fluent.rs          # Visual do Windows 11: tema, Mica, desenho, controles, foco e teclado
+│   ├── d2d_ui.rs          # Desenho dos módulos do QR e da imagem da câmera em Direct2D
 │   ├── size_dialog.rs     # Diálogo de tamanhos sugeridos/personalizados com trava de tamanho mínimo
-│   ├── app_window.rs      # Janela principal (Galeria animada, Outros, Leitor e Estúdio Gerador)
+│   ├── app_window.rs      # Janela principal: estado, eventos e ações
+│   ├── app_window/view.rs # Janela principal: layout e desenho (galeria, Outros, leitor e gerador)
 │   ├── tray.rs            # Ícone na bandeja do sistema, menu compartilhado e ciclo de vida
-│   ├── dialog.rs          # Janela moderna Windows 11 Dark (Sobre / Atualizações ao vivo)
+│   ├── dialog.rs          # Janelas "Sobre" e "Atualizações"
 │   ├── updater.rs         # Verificador/instalador via GitHub Releases + WinHTTP + SHA-256 + config UI
-│   └── win_util.rs        # Diálogos COM (OneDrive-safe), clipboard, ChooseColorW e DWM dark
+│   └── win_util.rs        # Diálogos COM (OneDrive-safe), clipboard, ChooseColorW e ícones
 ├── app.manifest           # Manifesto Common-Controls v6 + PerMonitorV2
 ├── build.rs               # Incorporação do ícone, manifesto e metadados de build
 └── Cargo.toml             # Dependências e perfil release otimizado para tamanho

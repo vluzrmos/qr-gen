@@ -7,6 +7,7 @@ mod capture;
 mod d2d_ui;
 mod dialog;
 mod export;
+mod fluent;
 mod payload;
 mod qr_read;
 mod qr_render;

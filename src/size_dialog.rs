@@ -1,46 +1,48 @@
+//! Asks the size, and background transparency, of an exported image.
+
 use std::ptr::{null, null_mut};
 use std::sync::Once;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT,
-    InvalidateRect, PAINTSTRUCT, SetBkColor, SetTextColor,
+    CreateSolidBrush, DeleteObject, HBRUSH, HDC, HFONT, InvalidateRect, SetBkColor, SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::EM_SETMARGINS;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Controls::EM_SETSEL;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, SetFocus, VK_ESCAPE, VK_RETURN,
+    EnableWindow, GetFocus, SetFocus, VK_ESCAPE, VK_RETURN, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EN_CHANGE, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IDC_ARROW, IDC_HAND, LoadCursorW, MSG,
-    PM_NOREMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageW,
-    SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS,
+    ES_AUTOHSCROLL, ES_CENTER, ES_NUMBER, GWLP_USERDATA, GetWindowLongPtrW, SW_SHOW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 
-use crate::d2d_ui::{
-    C_AMBER, C_BG, C_BORDER, C_BORDER_BRIGHT, C_DANGER, C_EMERALD, C_EMERALD_HOVER, C_INPUT_BG,
-    C_MUTED, C_PRIMARY, C_PRIMARY_HOVER, C_SURFACE, C_SURFACE_HOVER, C_TEXT, D2dCanvas, RectF,
-    TextAlign, TextWeight, draw_text, fill_and_stroke_round_rect, fill_round_rect, hex_color,
+use crate::d2d_ui::RectF;
+use crate::fluent::{
+    self, Align, BODY, BODY_STRONG, BUTTON_GAP, BUTTON_HEIGHT, ButtonStyle, CAPTION, Controls, PAD,
+    Painter, Renderer, Surface, TITLE, WM_MOUSELEAVE, glyph,
 };
 use crate::qr_render::{GeneratedQr, MAX_EXPORT_SIZE_PX, SizePreset};
-use crate::win_util::{apply_dark_titlebar, to_wide};
+use crate::win_util::{edit_text, set_edit_text};
 
 static REGISTER_SIZE_CLASS: Once = Once::new();
 const SIZE_DIALOG_CLASS: &str = "QrGenSizeDialogClass";
 
-const EC_LEFTMARGIN: usize = 1;
-const EC_RIGHTMARGIN: usize = 2;
-const IDC_CUSTOM_SIZE_EDIT: isize = 201;
-
-const COLREF_INPUT_BG: u32 = 0x0020_120B; // #0B1220 in 0x00BBGGRR
-const COLREF_TEXT: u32 = 0x00FC_FAF8; // #F8FAFC
+const WIDTH: f32 = 520.0;
+const CONTENT: f32 = WIDTH - PAD * 2.0;
+const TOP: f32 = 12.0;
+const ICON_SIZE: f32 = 28.0;
+const PRESETS_TOP: f32 = TOP + 46.0 + 18.0;
+const PRESET_COLUMNS: usize = 3;
+const PRESET_HEIGHT: f32 = 56.0;
+const PRESET_GAP: f32 = 8.0;
+const CARD_PAD: f32 = 16.0;
+const SIZE_ROW: f32 = 62.0;
+const TRANSPARENT_ROW: f32 = 48.0;
+const EDIT_WIDTH: f32 = 96.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportActionKind {
@@ -50,32 +52,31 @@ pub enum ExportActionKind {
 }
 
 impl ExportActionKind {
-    fn badge(self) -> (&'static str, u32) {
-        match self {
-            ExportActionKind::SavePng => ("PNG", C_PRIMARY),
-            ExportActionKind::SaveJpg => ("JPG", C_AMBER),
-            ExportActionKind::CopyImage => ("COPIAR", C_EMERALD),
-        }
-    }
-
     fn title(self) -> &'static str {
         match self {
             ExportActionKind::SavePng => "Exportar como PNG",
             ExportActionKind::SaveJpg => "Exportar como JPG",
-            ExportActionKind::CopyImage => "Copiar imagem do QR Code",
+            ExportActionKind::CopyImage => "Copiar imagem",
         }
     }
 
     fn confirm_label(self) -> &'static str {
         match self {
-            ExportActionKind::SavePng => "Salvar PNG...",
-            ExportActionKind::SaveJpg => "Salvar JPG...",
-            ExportActionKind::CopyImage => "Copiar imagem",
+            ExportActionKind::SavePng => "Salvar PNG",
+            ExportActionKind::SaveJpg => "Salvar JPG",
+            ExportActionKind::CopyImage => "Copiar",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            ExportActionKind::CopyImage => glyph::COPY,
+            _ => glyph::SAVE,
         }
     }
 
     fn supports_transparency(self) -> bool {
-        !matches!(self, ExportActionKind::SaveJpg)
+        self != ExportActionKind::SaveJpg
     }
 }
 
@@ -86,120 +87,73 @@ pub struct SizeChoice {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HitZone {
+enum ControlId {
     Preset(usize),
     UseMinimum,
-    TransparentToggle,
-    Cancel,
+    Transparent,
     Confirm,
+    Cancel,
 }
 
-struct SizeDialogState {
+struct Layout {
+    card: RectF,
+    edit_frame: RectF,
+    message: RectF,
+    height: f32,
+}
+
+struct SizeDialog {
+    surface: Surface,
+    controls: Controls<ControlId>,
+    layout: Layout,
     action: ExportActionKind,
-    version_num: i16,
-    module_count: u32,
-    quiet_zone: u32,
+    summary: String,
     min_px: u32,
+    total_modules: u32,
     presets: Vec<SizePreset>,
-    preset_rects: Vec<RectF>,
-    use_min_rect: RectF,
-    transparent_rect: RectF,
-    cancel_rect: RectF,
-    confirm_rect: RectF,
-    edit_frame_rect: RectF,
-    edit_hwnd: HWND,
-    input_brush: HBRUSH,
-    edit_font: HFONT,
-    custom_text: String,
-    parsed_size: Option<u32>,
+    size: Option<u32>,
     transparent_bg: bool,
-    hovered: Option<HitZone>,
-    pressed: Option<HitZone>,
-    suppress_change: bool,
-    confirmed: Option<SizeChoice>,
+    edit: HWND,
+    edit_font: HFONT,
+    /// Text box background without and with the keyboard focus.
+    edit_brushes: [HBRUSH; 2],
+    confirmed: bool,
     done: bool,
-    dpi: i32,
-    canvas: D2dCanvas,
 }
 
-impl SizeDialogState {
-    fn s(&self, px: f32) -> f32 {
-        px * (self.dpi as f32 / 96.0)
+impl Drop for SizeDialog {
+    fn drop(&mut self) {
+        self.delete_edit_resources();
     }
+}
 
-    fn is_valid(&self) -> bool {
-        matches!(self.parsed_size, Some(sz) if sz >= self.min_px && sz <= MAX_EXPORT_SIZE_PX)
+fn compute_layout(presets: usize, transparency: bool) -> Layout {
+    let rows = presets.div_ceil(PRESET_COLUMNS) as f32;
+    let card_top = PRESETS_TOP + rows * (PRESET_HEIGHT + PRESET_GAP) - PRESET_GAP + 12.0;
+    let transparent_h = if transparency { TRANSPARENT_ROW } else { 0.0 };
+    let card = RectF::xywh(PAD, card_top, CONTENT, SIZE_ROW + transparent_h);
+    let message = RectF::xywh(PAD, card.bottom + 10.0, CONTENT, 18.0);
+    Layout {
+        card,
+        edit_frame: RectF::xywh(
+            card.right - CARD_PAD - EDIT_WIDTH,
+            card.top + (SIZE_ROW - BUTTON_HEIGHT) / 2.0,
+            EDIT_WIDTH,
+            BUTTON_HEIGHT,
+        ),
+        message,
+        height: message.bottom + 18.0 + BUTTON_HEIGHT + PAD,
     }
+}
 
-    fn validation_message(&self) -> (bool, String) {
-        match self.parsed_size {
-            None => (
-                false,
-                format!(
-                    "Digite um valor numérico (mínimo obrigatório: {} × {} px).",
-                    self.min_px, self.min_px
-                ),
-            ),
-            Some(sz) if sz < self.min_px => (
-                false,
-                format!(
-                    "Tamanho insuficiente: mínimo necessário para este conteúdo é {} × {} px.",
-                    self.min_px, self.min_px
-                ),
-            ),
-            Some(sz) if sz > MAX_EXPORT_SIZE_PX => (
-                false,
-                format!(
-                    "Tamanho acima do limite máximo permitido ({MAX_EXPORT_SIZE_PX} × {MAX_EXPORT_SIZE_PX} px)."
-                ),
-            ),
-            Some(sz) => {
-                let total = self.module_count + self.quiet_zone * 2;
-                let px_per_mod = sz / total;
-                (
-                    true,
-                    format!(
-                        "Pronto: {sz} × {sz} px ({px_per_mod} px/módulo • leitura garantida)"
-                    ),
-                )
-            }
-        }
-    }
-
-    fn set_edit_value(&mut self, value: u32) {
-        let s = value.to_string();
-        self.custom_text = s.clone();
-        self.parsed_size = Some(value);
-        self.suppress_change = true;
-        let w = to_wide(&s);
-        unsafe {
-            SetWindowTextW(self.edit_hwnd, w.as_ptr());
-        }
-        self.suppress_change = false;
-    }
-
-    fn hit_test(&self, x: f32, y: f32) -> Option<HitZone> {
-        for (i, r) in self.preset_rects.iter().enumerate() {
-            if r.contains(x, y) {
-                return Some(HitZone::Preset(i));
-            }
-        }
-        if matches!(self.parsed_size, Some(sz) if sz < self.min_px) || self.parsed_size.is_none() {
-            if self.use_min_rect.contains(x, y) {
-                return Some(HitZone::UseMinimum);
-            }
-        }
-        if self.action.supports_transparency() && self.transparent_rect.contains(x, y) {
-            return Some(HitZone::TransparentToggle);
-        }
-        if self.cancel_rect.contains(x, y) {
-            return Some(HitZone::Cancel);
-        }
-        if self.confirm_rect.contains(x, y) && self.is_valid() {
-            return Some(HitZone::Confirm);
-        }
-        None
-    }
+fn preset_rect(index: usize) -> RectF {
+    let w = (CONTENT - PRESET_GAP * (PRESET_COLUMNS - 1) as f32) / PRESET_COLUMNS as f32;
+    RectF::xywh(
+        PAD + (w + PRESET_GAP) * (index % PRESET_COLUMNS) as f32,
+        PRESETS_TOP + (PRESET_HEIGHT + PRESET_GAP) * (index / PRESET_COLUMNS) as f32,
+        w,
+        PRESET_HEIGHT,
+    )
 }
 
 pub fn show_size_dialog(
@@ -208,287 +162,337 @@ pub fn show_size_dialog(
     action: ExportActionKind,
     initial_transparent: bool,
 ) -> Option<SizeChoice> {
-    let Ok(canvas) = D2dCanvas::new() else {
-        return None;
-    };
-
-    unsafe {
-        let hinstance = GetModuleHandleW(null());
-        let class_name = to_wide(SIZE_DIALOG_CLASS);
-
-        REGISTER_SIZE_CLASS.call_once(|| {
-            let wc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(size_dialog_wnd_proc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: hinstance,
-                hIcon: null_mut(),
-                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                hbrBackground: null_mut(),
-                lpszMenuName: null(),
-                lpszClassName: class_name.as_ptr(),
-                hIconSm: null_mut(),
-            };
-            RegisterClassExW(&wc);
-        });
-
-        let title = to_wide(&format!("QR Gen — {}", action.title()));
-        let hwnd = CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            title.as_ptr(),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-            0,
-            0,
-            520,
-            450,
-            owner,
-            null_mut(),
-            hinstance,
-            null(),
-        );
-        if hwnd.is_null() {
+    let hwnd = fluent::create_dialog_window(
+        SIZE_DIALOG_CLASS,
+        &REGISTER_SIZE_CLASS,
+        Some(size_dialog_wnd_proc),
+        "Exportar",
+        owner,
+    )?;
+    let surface = match Surface::new(hwnd, Renderer::Cpu) {
+        Ok(surface) => surface,
+        Err(_) => {
+            unsafe { DestroyWindow(hwnd) };
             return None;
         }
+    };
 
-        apply_dark_titlebar(hwnd);
-
-        let dpi = (GetDpiForWindow(hwnd) as i32).max(96);
-        let si = |px: i32| (px * dpi + 48) / 96;
-        let sf = |px: f32| px * (dpi as f32 / 96.0);
-
-        let win_w = si(520);
-        let win_h = si(if action.supports_transparency() {
-            500
-        } else {
-            462
-        });
-
-        let mut owner_rc = RECT {
-            left: 100,
-            top: 100,
-            right: 900,
-            bottom: 700,
-        };
-        if !owner.is_null() {
-            GetWindowRect(owner, &mut owner_rc);
-        }
-        let pos_x = owner_rc.left + ((owner_rc.right - owner_rc.left) - win_w) / 2;
-        let pos_y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - win_h) / 2;
-
-        SetWindowPos(hwnd, null_mut(), pos_x, pos_y, win_w, win_h, SWP_NOZORDER);
-        let _ = SWP_NOSIZE;
-
-        let mut client = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        GetClientRect(hwnd, &mut client);
-        let cw = (client.right - client.left) as f32;
-        let ch = (client.bottom - client.top) as f32;
-
-        let pad = sf(22.0);
-        let presets = qr.suggested_sizes();
-        let cols = 3usize;
-        let gap = sf(10.0);
-        let card_w = (cw - pad * 2.0 - gap * ((cols - 1) as f32)) / (cols as f32);
-        let card_h = sf(54.0);
-        let grid_top = sf(112.0);
-
-        let mut preset_rects = Vec::with_capacity(presets.len());
-        for (i, _) in presets.iter().enumerate() {
-            let col = i % cols;
-            let row = i / cols;
-            let x = pad + (col as f32) * (card_w + gap);
-            let y = grid_top + (row as f32) * (card_h + gap);
-            preset_rects.push(RectF::xywh(x, y, card_w, card_h));
-        }
-
-        let rows = (presets.len() + cols - 1) / cols;
-        let custom_label_y = grid_top + (rows as f32) * (card_h + gap) + sf(12.0);
-        let edit_top = custom_label_y + sf(26.0);
-        let edit_h = sf(38.0);
-        let edit_w = sf(170.0);
-
-        let edit_frame_rect = RectF::xywh(pad, edit_top, edit_w, edit_h);
-        let use_min_rect = RectF::xywh(
-            pad + edit_w + sf(110.0),
-            edit_top + sf(4.0),
-            sf(128.0),
-            sf(30.0),
-        );
-
-        let status_y = edit_top + edit_h + sf(10.0);
-        let transparent_rect = RectF::xywh(pad, status_y + sf(32.0), sf(230.0), sf(28.0));
-
-        let btn_h = sf(38.0);
-        let btn_y = ch - pad - btn_h;
-        let confirm_w = sf(152.0);
-        let cancel_w = sf(116.0);
-        let confirm_rect = RectF::xywh(cw - pad - confirm_w, btn_y, confirm_w, btn_h);
-        let cancel_rect = RectF::xywh(confirm_rect.left - gap - cancel_w, btn_y, cancel_w, btn_h);
-
-        let default_sz = qr.default_export_size_px();
-        let default_str = default_sz.to_string();
-        let edit_wstr = to_wide(&default_str);
-        let edit_class = to_wide("EDIT");
-        let inset = si(6);
-        let edit_hwnd = CreateWindowExW(
-            0,
-            edit_class.as_ptr(),
-            edit_wstr.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (ES_NUMBER as u32) | (ES_AUTOHSCROLL as u32),
-            (edit_frame_rect.left as i32) + inset,
-            (edit_frame_rect.top as i32) + inset,
-            (edit_frame_rect.width() as i32) - inset * 2,
-            (edit_frame_rect.height() as i32) - inset * 2,
-            hwnd,
-            IDC_CUSTOM_SIZE_EDIT as _,
-            hinstance,
-            null(),
-        );
-
-        let font_name = to_wide("Segoe UI");
-        let edit_font = CreateFontW(
-            -si(16),
-            0,
-            0,
-            0,
-            600,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            5,
-            0,
-            font_name.as_ptr(),
-        );
-        if !edit_hwnd.is_null() {
-            SendMessageW(edit_hwnd, WM_SETFONT, edit_font as WPARAM, 1);
-            let m = si(4) as usize;
-            SendMessageW(
-                edit_hwnd,
-                EM_SETMARGINS,
-                EC_LEFTMARGIN | EC_RIGHTMARGIN,
-                ((m << 16) | m) as LPARAM,
-            );
-        }
-
-        let input_brush = CreateSolidBrush(COLREF_INPUT_BG);
-
-        let mut state = Box::new(SizeDialogState {
-            action,
-            version_num: qr.version_num,
-            module_count: qr.module_count,
-            quiet_zone: qr.quiet_zone,
-            min_px: qr.min_raster_size_px(),
-            presets,
-            preset_rects,
-            use_min_rect,
-            transparent_rect,
-            cancel_rect,
-            confirm_rect,
-            edit_frame_rect,
-            edit_hwnd,
-            input_brush,
-            edit_font,
-            custom_text: default_str,
-            parsed_size: Some(default_sz),
-            transparent_bg: action.supports_transparency() && initial_transparent,
-            hovered: None,
-            pressed: None,
-            suppress_change: false,
-            confirmed: None,
-            done: false,
-            dpi,
-            canvas,
-        });
-
-        SetWindowLongPtrW(
-            hwnd,
-            GWLP_USERDATA,
-            (&mut *state as *mut SizeDialogState) as isize,
-        );
+    let presets = qr.suggested_sizes();
+    let size = qr.default_export_size_px();
+    let min_px = qr.min_raster_size_px();
+    let state = Box::into_raw(Box::new(SizeDialog {
+        surface,
+        controls: Controls::new(),
+        layout: compute_layout(presets.len(), action.supports_transparency()),
+        action,
+        summary: format!(
+            "QR versão {} · {m}×{m} módulos · mínimo {min_px} × {min_px} px",
+            qr.version_num,
+            m = qr.module_count,
+        ),
+        min_px,
+        total_modules: qr.total_modules(),
+        presets,
+        size: Some(size),
+        transparent_bg: action.supports_transparency() && initial_transparent,
+        edit: create_edit(hwnd),
+        edit_font: null_mut(),
+        edit_brushes: [null_mut(); 2],
+        confirmed: false,
+        done: false,
+    }));
+    unsafe {
+        (*state).style_edit();
+        set_edit_text((*state).edit, &size.to_string());
+        (*state).relayout();
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
 
         if !owner.is_null() {
             EnableWindow(owner, 0);
         }
-
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
-        if !edit_hwnd.is_null() {
-            SetFocus(edit_hwnd);
-        }
-        InvalidateRect(hwnd, null(), 0);
+        SetFocus((*state).edit);
+        SendMessageW((*state).edit, EM_SETSEL, 0, -1);
 
-        let mut msg: MSG = std::mem::zeroed();
-        let mut quit_code: Option<i32> = None;
-        while !state.done {
-            let got = GetMessageW(&mut msg, null_mut(), 0, 0);
-            if got <= 0 {
-                if got == 0 {
-                    quit_code = Some(msg.wParam as i32);
-                }
-                break;
-            }
-            if msg.message == WM_KEYDOWN {
-                let vk = msg.wParam as u16;
-                if vk == VK_ESCAPE {
-                    state.confirmed = None;
-                    state.done = true;
-                    continue;
-                }
-                if vk == VK_RETURN && state.is_valid() {
-                    if let Some(sz) = state.parsed_size {
-                        state.confirmed = Some(SizeChoice {
-                            size_px: sz,
-                            transparent_bg: state.action.supports_transparency()
-                                && state.transparent_bg,
-                        });
-                        state.done = true;
-                        continue;
-                    }
-                }
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        fluent::run_dialog_loop(hwnd, || (*state).done, |vk| (*state).on_key(vk));
 
+        // Before hiding the dialog, or Windows would activate another application
         if !owner.is_null() {
             EnableWindow(owner, 1);
             SetForegroundWindow(owner);
         }
-
-        let result = state.confirmed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);
-        while PeekMessageW(&mut msg, hwnd, 0, 0, PM_NOREMOVE) != 0 {
-            if GetMessageW(&mut msg, hwnd, 0, 0) <= 0 {
-                break;
-            }
-        }
-
-        // This nested loop consumed WM_QUIT: hand it back so the main loop also exits.
-        if let Some(code) = quit_code {
-            PostQuitMessage(code);
-        }
-
-        DeleteObject(state.input_brush);
-        DeleteObject(state.edit_font);
-        result
+        let state = Box::from_raw(state);
+        state.choice().filter(|_| state.confirmed)
     }
 }
 
-fn lparam_xy(lparam: LPARAM) -> (f32, f32) {
-    let x = (lparam & 0xFFFF) as i16 as f32;
-    let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
-    (x, y)
+fn create_edit(parent: HWND) -> HWND {
+    let class = crate::win_util::to_wide("EDIT");
+    let style =
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | (ES_AUTOHSCROLL | ES_CENTER | ES_NUMBER) as u32;
+    unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            style,
+            0,
+            0,
+            10,
+            10,
+            parent,
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        )
+    }
+}
+
+impl SizeDialog {
+    fn choice(&self) -> Option<SizeChoice> {
+        self.size
+            .filter(|size| (self.min_px..=MAX_EXPORT_SIZE_PX).contains(size))
+            .map(|size_px| SizeChoice {
+                size_px,
+                transparent_bg: self.transparent_bg,
+            })
+    }
+
+    fn message(&self) -> String {
+        let min = self.min_px;
+        match self.size {
+            None => format!("Digite um tamanho a partir de {min} px."),
+            Some(size) if size < min => {
+                format!("O mínimo para este conteúdo é {min} × {min} px.")
+            }
+            Some(size) if size > MAX_EXPORT_SIZE_PX => {
+                format!("O máximo é {MAX_EXPORT_SIZE_PX} × {MAX_EXPORT_SIZE_PX} px.")
+            }
+            Some(size) => format!(
+                "Leitura garantida: {} px por módulo.",
+                size / self.total_modules
+            ),
+        }
+    }
+
+    fn delete_edit_resources(&self) {
+        unsafe {
+            DeleteObject(self.edit_font);
+            for brush in self.edit_brushes {
+                DeleteObject(brush);
+            }
+        }
+    }
+
+    fn style_edit(&mut self) {
+        self.delete_edit_resources();
+        self.edit_font = self.surface.create_edit_font();
+        self.edit_brushes = [false, true].map(|focused| unsafe {
+            CreateSolidBrush(fluent::to_colorref(self.surface.theme.input(focused)))
+        });
+        unsafe {
+            SendMessageW(self.edit, WM_SETFONT, self.edit_font as WPARAM, 1);
+        }
+        self.surface.apply_edit_theme(self.edit);
+    }
+
+    fn relayout(&mut self) {
+        let surface = &self.surface;
+        surface.resize_client(WIDTH, self.layout.height);
+
+        let line = fluent::edit_line_height(self.edit) as f32 / surface.scale();
+        let frame = self.layout.edit_frame;
+        let area = frame.inset(8.0, (BUTTON_HEIGHT - line) / 2.0);
+        let (left, top) = (surface.px(area.left), surface.px(area.top));
+        unsafe {
+            SetWindowPos(
+                self.edit,
+                null_mut(),
+                left,
+                top,
+                surface.px(area.right) - left,
+                surface.px(area.bottom) - top,
+                fluent::MOVE_ONLY,
+            );
+        }
+        surface.set_opaque_area(Some(area));
+        self.update_controls();
+    }
+
+    fn update_controls(&mut self) {
+        let Layout {
+            card, edit_frame, ..
+        } = self.layout;
+        self.controls.clear();
+        for i in 0..self.presets.len() {
+            self.controls.add(ControlId::Preset(i), preset_rect(i));
+        }
+        if self.size.is_none_or(|size| size < self.min_px) {
+            let w = self.surface.button_width(&self.minimum_label(), false);
+            self.controls.add(
+                ControlId::UseMinimum,
+                RectF::xywh(
+                    edit_frame.left - BUTTON_GAP - w,
+                    edit_frame.top,
+                    w,
+                    BUTTON_HEIGHT,
+                ),
+            );
+        }
+        self.controls.add_edit(self.edit, true);
+        if self.action.supports_transparency() {
+            let row = RectF::new(card.left, card.top + SIZE_ROW, card.right, card.bottom);
+            self.controls.add(ControlId::Transparent, row);
+        }
+        let top = self.layout.height - PAD - BUTTON_HEIGHT;
+        let confirm_w = self.surface.button_width(self.action.confirm_label(), true);
+        self.controls.add(
+            ControlId::Confirm,
+            RectF::xywh(PAD, top, confirm_w, BUTTON_HEIGHT),
+        );
+        let cancel_w = self.surface.button_width("Cancelar", false);
+        self.controls.add(
+            ControlId::Cancel,
+            RectF::xywh(WIDTH - PAD - cancel_w, top, cancel_w, BUTTON_HEIGHT),
+        );
+        self.controls
+            .set_enabled(ControlId::Confirm, self.choice().is_some());
+        self.surface.invalidate();
+    }
+
+    fn minimum_label(&self) -> String {
+        format!("Usar mínimo ({})", self.min_px)
+    }
+
+    fn set_size(&self, size: u32) {
+        // Comes back as EN_CHANGE
+        set_edit_text(self.edit, &size.to_string());
+        unsafe {
+            // Selected, so typing replaces it
+            SendMessageW(self.edit, EM_SETSEL, 0, -1);
+        }
+    }
+
+    /// Returns whether the key was consumed.
+    fn on_key(&mut self, vk: u16) -> bool {
+        match (vk, self.controls.focused()) {
+            (VK_ESCAPE, _) => self.done = true,
+            (VK_RETURN | VK_SPACE, Some(id)) => self.on_click(id),
+            (VK_RETURN, None) => self.on_click(ControlId::Confirm),
+            _ => return fluent::handle_tab(&mut self.controls, &self.surface, vk),
+        }
+        true
+    }
+
+    fn on_click(&mut self, id: ControlId) {
+        match id {
+            ControlId::Preset(i) => self.set_size(self.presets[i].size_px),
+            ControlId::UseMinimum => self.set_size(self.min_px),
+            ControlId::Transparent => {
+                self.transparent_bg = !self.transparent_bg;
+                self.surface.invalidate();
+            }
+            ControlId::Confirm => {
+                if self.choice().is_some() {
+                    self.confirmed = true;
+                    self.done = true;
+                }
+            }
+            ControlId::Cancel => self.done = true,
+        }
+    }
+
+    fn draw(&self, p: &Painter) {
+        let theme = p.theme();
+        let icon = RectF::xywh(PAD, TOP + 9.0, ICON_SIZE, ICON_SIZE);
+        p.icon(glyph::PICTURE, icon, ICON_SIZE, theme.accent);
+        let left = icon.right + 14.0;
+        let title = RectF::xywh(left, TOP, WIDTH - PAD - left, 27.0);
+        p.text(self.action.title(), title, TITLE, theme.text, Align::Left);
+        let summary = RectF::xywh(left, title.bottom + 1.0, title.width(), 18.0);
+        p.text(&self.summary, summary, CAPTION, theme.muted, Align::Left);
+
+        for (i, preset) in self.presets.iter().enumerate() {
+            let r = preset_rect(i);
+            let look = self.controls.look(ControlId::Preset(i));
+            let selected = self.size == Some(preset.size_px);
+            p.card_button(r, look, selected);
+            p.radio((r.left + 23.0, r.center().1), selected, look);
+            let left = r.left + 42.0;
+            let label = RectF::new(left, r.top + 9.0, r.right - 6.0, r.top + 28.0);
+            let hint = RectF::new(left, r.top + 29.0, r.right - 6.0, r.top + 46.0);
+            p.text(&preset.label, label, BODY_STRONG, theme.text, Align::Left);
+            p.text(preset.hint, hint, CAPTION, theme.muted, Align::Left);
+        }
+
+        let card = self.layout.card;
+        p.card(card);
+        let left = card.left + CARD_PAD;
+        let label = RectF::xywh(left, card.top + 11.0, 220.0, 20.0);
+        p.text(
+            "Tamanho personalizado",
+            label,
+            BODY,
+            theme.text,
+            Align::Left,
+        );
+        let hint = RectF::xywh(left, card.top + 33.0, 220.0, 17.0);
+        p.text(
+            "Largura e altura, em pixels",
+            hint,
+            CAPTION,
+            theme.muted,
+            Align::Left,
+        );
+        if let Some(r) = self.controls.rect(ControlId::UseMinimum) {
+            let look = self.controls.look(ControlId::UseMinimum);
+            p.button(r, &self.minimum_label(), None, ButtonStyle::Standard, look);
+        }
+        let valid = self.choice().is_some();
+        let focused = unsafe { GetFocus() } == self.edit;
+        p.input(self.layout.edit_frame, focused, !valid);
+        if let Some(r) = self.controls.rect(ControlId::Transparent) {
+            p.divider(card.left + 1.0, card.right - 1.0, r.top);
+            let text = r.inset(CARD_PAD, 0.0);
+            p.text("Fundo transparente", text, BODY, theme.text, Align::Left);
+            let look = self.controls.look(ControlId::Transparent);
+            p.switch(text.right, r.center().1, self.transparent_bg, look);
+        }
+
+        let (icon, color) = if valid {
+            (glyph::CHECK, theme.success)
+        } else {
+            (glyph::WARNING, theme.danger)
+        };
+        let message = self.layout.message;
+        let icon_rect = RectF::xywh(message.left, message.top, 14.0, message.height());
+        p.icon(icon, icon_rect, 13.0, color);
+        let text = RectF::new(
+            icon_rect.right + 8.0,
+            message.top,
+            message.right,
+            message.bottom,
+        );
+        let color = if valid { theme.muted } else { theme.danger };
+        p.text(&self.message(), text, CAPTION, color, Align::Left);
+
+        for (id, label, icon, style) in [
+            (
+                ControlId::Confirm,
+                self.action.confirm_label(),
+                Some(self.action.icon()),
+                ButtonStyle::Accent,
+            ),
+            (ControlId::Cancel, "Cancelar", None, ButtonStyle::Subtle),
+        ] {
+            if let Some(r) = self.controls.rect(id) {
+                p.button(r, label, icon, style, self.controls.look(id));
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn size_dialog_wnd_proc(
@@ -498,7 +502,7 @@ unsafe extern "system" fn size_dialog_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SizeDialogState;
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SizeDialog;
         if ptr.is_null() {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
@@ -507,450 +511,63 @@ unsafe extern "system" fn size_dialog_wnd_proc(
         match msg {
             WM_ERASEBKGND => 1,
             WM_CLOSE => {
-                state.confirmed = None;
                 state.done = true;
+                0
+            }
+            WM_COMMAND => {
+                match (wparam >> 16) as u32 & 0xFFFF {
+                    EN_CHANGE => {
+                        state.size = edit_text(state.edit).trim().parse().ok();
+                        state.update_controls();
+                    }
+                    code @ (EN_SETFOCUS | EN_KILLFOCUS) => {
+                        if code == EN_SETFOCUS {
+                            state.controls.clear_focus();
+                        }
+                        InvalidateRect(state.edit, null(), 1);
+                        state.surface.invalidate();
+                    }
+                    _ => {}
+                }
                 0
             }
             WM_CTLCOLOREDIT => {
                 let hdc = wparam as HDC;
-                SetTextColor(hdc, COLREF_TEXT);
-                SetBkColor(hdc, COLREF_INPUT_BG);
-                state.input_brush as LRESULT
+                let theme = &state.surface.theme;
+                let focused = GetFocus() == state.edit;
+                let background = theme.input(focused);
+                let text = fluent::blend(theme.text, background);
+                SetTextColor(hdc, fluent::to_colorref(text));
+                SetBkColor(hdc, fluent::to_colorref(background));
+                state.edit_brushes[usize::from(focused)] as LRESULT
             }
-            WM_SETCURSOR => {
-                if state.hovered.is_some() {
-                    SetCursor(LoadCursorW(null_mut(), IDC_HAND));
-                    return 1;
+            WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                if let Some(id) = state.controls.on_mouse(&state.surface, msg, lparam) {
+                    state.on_click(id);
                 }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-            WM_COMMAND => {
-                let id = (wparam & 0xFFFF) as isize;
-                let code = ((wparam >> 16) & 0xFFFF) as u32;
-                if id == IDC_CUSTOM_SIZE_EDIT && code == EN_CHANGE && !state.suppress_change {
-                    let mut buf = vec![0u16; 32];
-                    let len = GetWindowTextW(state.edit_hwnd, buf.as_mut_ptr(), buf.len() as i32)
-                        as usize;
-                    let text = String::from_utf16_lossy(&buf[..len]);
-                    state.parsed_size = text.trim().parse::<u32>().ok();
-                    state.custom_text = text;
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                0
-            }
-            WM_MOUSEMOVE => {
-                let (x, y) = lparam_xy(lparam);
-                let hit = state.hit_test(x, y);
-                if hit != state.hovered {
-                    state.hovered = hit;
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                0
-            }
-            WM_LBUTTONDOWN => {
-                let (x, y) = lparam_xy(lparam);
-                state.pressed = state.hit_test(x, y);
-                InvalidateRect(hwnd, null(), 0);
-                0
-            }
-            WM_LBUTTONUP => {
-                let (x, y) = lparam_xy(lparam);
-                let hit = state.hit_test(x, y);
-                let pressed = state.pressed.take();
-                if let Some(zone) = hit {
-                    if pressed == Some(zone) {
-                        match zone {
-                            HitZone::Preset(idx) => {
-                                if let Some(preset) = state.presets.get(idx) {
-                                    let sz = preset.size_px;
-                                    state.set_edit_value(sz);
-                                }
-                            }
-                            HitZone::UseMinimum => {
-                                state.set_edit_value(state.min_px);
-                            }
-                            HitZone::TransparentToggle => {
-                                state.transparent_bg = !state.transparent_bg;
-                            }
-                            HitZone::Cancel => {
-                                state.confirmed = None;
-                                state.done = true;
-                            }
-                            HitZone::Confirm => {
-                                if let Some(sz) = state.parsed_size {
-                                    if state.is_valid() {
-                                        state.confirmed = Some(SizeChoice {
-                                            size_px: sz,
-                                            transparent_bg: state.action.supports_transparency()
-                                                && state.transparent_bg,
-                                        });
-                                        state.done = true;
-                                    }
-                                }
-                            }
-                        }
+                if msg == WM_LBUTTONDOWN {
+                    let (x, y) = state.surface.point(lparam);
+                    if state.layout.edit_frame.contains(x, y) {
+                        SetFocus(state.edit);
                     }
                 }
-                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_SETTINGCHANGE => {
+                if state.surface.refresh_theme() {
+                    state.style_edit();
+                    state.surface.invalidate();
+                }
+                0
+            }
+            WM_DPICHANGED => {
+                state.surface.set_dpi_from_message(wparam, lparam);
+                state.style_edit();
+                state.relayout();
                 0
             }
             WM_PAINT => {
-                let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let dest_hdc = BeginPaint(hwnd, &mut ps);
-                let mut client = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                GetClientRect(hwnd, &mut client);
-                let cw = (client.right - client.left).max(1);
-                let ch = (client.bottom - client.top).max(1);
-
-                if let Some(rt) = state.canvas.begin_frame(cw, ch) {
-                    let s = |px: f32| state.s(px);
-                    let w = cw as f32;
-                    let pad = s(22.0);
-                    let dwrite = state.canvas.dwrite.clone();
-
-                    rt.Clear(Some(&hex_color(C_BG, 1.0)));
-
-                    // Header badge + title
-                    let (badge_txt, badge_hex) = state.action.badge();
-                    let badge_rc = RectF::xywh(pad, s(18.0), s(64.0), s(22.0));
-                    fill_round_rect(&rt, badge_rc, s(8.0), hex_color(badge_hex, 1.0));
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        badge_txt,
-                        badge_rc,
-                        "Segoe UI",
-                        s(11.0),
-                        TextWeight::Bold,
-                        hex_color(0x0B1220, 1.0),
-                        TextAlign::Center,
-                        true,
-                        false,
-                    );
-
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        state.action.title(),
-                        RectF::new(badge_rc.right + s(10.0), s(14.0), w - pad, s(42.0)),
-                        "Segoe UI",
-                        s(19.0),
-                        TextWeight::SemiBold,
-                        hex_color(C_TEXT, 1.0),
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-
-                    let info_line = format!(
-                        "Versão QR v{} ({}×{} módulos) • Tamanho mínimo obrigatório: {} × {} px",
-                        state.version_num,
-                        state.module_count,
-                        state.module_count,
-                        state.min_px,
-                        state.min_px
-                    );
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        &info_line,
-                        RectF::new(pad, s(48.0), w - pad, s(70.0)),
-                        "Segoe UI",
-                        s(12.5),
-                        TextWeight::Normal,
-                        hex_color(C_MUTED, 1.0),
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        "Tamanhos sugeridos",
-                        RectF::new(pad, s(82.0), w - pad, s(104.0)),
-                        "Segoe UI",
-                        s(13.0),
-                        TextWeight::SemiBold,
-                        hex_color(C_TEXT, 1.0),
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-
-                    // Preset cards
-                    for (idx, preset) in state.presets.iter().enumerate() {
-                        let rc = state.preset_rects[idx];
-                        let is_selected = state.parsed_size == Some(preset.size_px);
-                        let is_hovered = state.hovered == Some(HitZone::Preset(idx));
-                        let (fill, border, border_w) = if is_selected {
-                            (
-                                hex_color(C_PRIMARY, 0.16),
-                                hex_color(C_PRIMARY_HOVER, 1.0),
-                                1.8,
-                            )
-                        } else if is_hovered {
-                            (
-                                hex_color(C_SURFACE_HOVER, 1.0),
-                                hex_color(C_BORDER_BRIGHT, 1.0),
-                                1.2,
-                            )
-                        } else {
-                            (hex_color(C_SURFACE, 1.0), hex_color(C_BORDER, 1.0), 1.0)
-                        };
-
-                        fill_and_stroke_round_rect(&rt, rc, s(10.0), fill, border, border_w);
-                        draw_text(
-                            &rt,
-                            &dwrite,
-                            &preset.label,
-                            RectF::new(rc.left + s(10.0), rc.top + s(6.0), rc.right - s(10.0), rc.top + s(28.0)),
-                            "Segoe UI",
-                            s(14.0),
-                            TextWeight::SemiBold,
-                            hex_color(if is_selected { C_PRIMARY_HOVER } else { C_TEXT }, 1.0),
-                            TextAlign::Left,
-                            true,
-                            false,
-                        );
-                        draw_text(
-                            &rt,
-                            &dwrite,
-                            preset.hint,
-                            RectF::new(rc.left + s(10.0), rc.top + s(28.0), rc.right - s(10.0), rc.bottom - s(6.0)),
-                            "Segoe UI",
-                            s(11.5),
-                            TextWeight::Normal,
-                            hex_color(if preset.is_minimum { C_EMERALD_HOVER } else { C_MUTED }, 1.0),
-                            TextAlign::Left,
-                            true,
-                            false,
-                        );
-                    }
-
-                    // Custom size section
-                    let custom_y = state.edit_frame_rect.top - s(26.0);
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        "Tamanho personalizado (largura e altura em px)",
-                        RectF::new(pad, custom_y, w - pad, custom_y + s(22.0)),
-                        "Segoe UI",
-                        s(13.0),
-                        TextWeight::SemiBold,
-                        hex_color(C_TEXT, 1.0),
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-
-                    let (valid, status_msg) = state.validation_message();
-                    let edit_border = if valid {
-                        hex_color(C_BORDER_BRIGHT, 1.0)
-                    } else {
-                        hex_color(C_AMBER, 1.0)
-                    };
-                    fill_and_stroke_round_rect(
-                        &rt,
-                        state.edit_frame_rect,
-                        s(8.0),
-                        hex_color(C_INPUT_BG, 1.0),
-                        edit_border,
-                        1.4,
-                    );
-
-                    let suffix = match state.parsed_size {
-                        Some(sz) => format!("× {sz} px"),
-                        None => "px".to_string(),
-                    };
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        &suffix,
-                        RectF::new(
-                            state.edit_frame_rect.right + s(10.0),
-                            state.edit_frame_rect.top,
-                            state.use_min_rect.left - s(6.0),
-                            state.edit_frame_rect.bottom,
-                        ),
-                        "Segoe UI",
-                        s(13.5),
-                        TextWeight::SemiBold,
-                        hex_color(C_MUTED, 1.0),
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-
-                    if !valid {
-                        let hov = state.hovered == Some(HitZone::UseMinimum);
-                        fill_and_stroke_round_rect(
-                            &rt,
-                            state.use_min_rect,
-                            s(8.0),
-                            hex_color(if hov { C_SURFACE_HOVER } else { C_SURFACE }, 1.0),
-                            hex_color(C_AMBER, 0.9),
-                            1.2,
-                        );
-                        draw_text(
-                            &rt,
-                            &dwrite,
-                            &format!("Usar mínimo ({})", state.min_px),
-                            state.use_min_rect,
-                            "Segoe UI",
-                            s(11.5),
-                            TextWeight::SemiBold,
-                            hex_color(C_AMBER, 1.0),
-                            TextAlign::Center,
-                            true,
-                            false,
-                        );
-                    }
-
-                    let status_col = if valid {
-                        hex_color(C_EMERALD_HOVER, 1.0)
-                    } else if matches!(state.parsed_size, Some(sz) if sz > MAX_EXPORT_SIZE_PX) {
-                        hex_color(C_DANGER, 1.0)
-                    } else {
-                        hex_color(C_AMBER, 1.0)
-                    };
-                    let status_top = state.edit_frame_rect.bottom + s(8.0);
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        &status_msg,
-                        RectF::new(pad, status_top, w - pad, status_top + s(24.0)),
-                        "Segoe UI",
-                        s(12.0),
-                        TextWeight::SemiBold,
-                        status_col,
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-
-                    // Transparent background toggle
-                    if state.action.supports_transparency() {
-                        let cb_size = s(18.0);
-                        let cb_y = state.transparent_rect.top
-                            + (state.transparent_rect.height() - cb_size) * 0.5;
-                        let cb_rc = RectF::xywh(state.transparent_rect.left, cb_y, cb_size, cb_size);
-                        let (cb_fill, cb_border) = if state.transparent_bg {
-                            (hex_color(C_EMERALD, 1.0), hex_color(C_EMERALD_HOVER, 1.0))
-                        } else {
-                            (hex_color(C_INPUT_BG, 1.0), hex_color(C_BORDER_BRIGHT, 1.0))
-                        };
-                        fill_and_stroke_round_rect(&rt, cb_rc, s(5.0), cb_fill, cb_border, 1.3);
-                        if state.transparent_bg {
-                            draw_text(
-                                &rt,
-                                &dwrite,
-                                "✓",
-                                cb_rc,
-                                "Segoe UI",
-                                s(12.0),
-                                TextWeight::Bold,
-                                hex_color(0x0B1220, 1.0),
-                                TextAlign::Center,
-                                true,
-                                false,
-                            );
-                        }
-                        draw_text(
-                            &rt,
-                            &dwrite,
-                            "Fundo transparente (canal alfa)",
-                            RectF::new(
-                                cb_rc.right + s(10.0),
-                                state.transparent_rect.top,
-                                w - pad,
-                                state.transparent_rect.bottom,
-                            ),
-                            "Segoe UI",
-                            s(13.0),
-                            TextWeight::Normal,
-                            hex_color(C_TEXT, 1.0),
-                            TextAlign::Left,
-                            true,
-                            false,
-                        );
-                    }
-
-                    // Bottom buttons
-                    let cancel_hov = state.hovered == Some(HitZone::Cancel);
-                    fill_and_stroke_round_rect(
-                        &rt,
-                        state.cancel_rect,
-                        s(9.0),
-                        hex_color(if cancel_hov { C_SURFACE_HOVER } else { C_SURFACE }, 1.0),
-                        hex_color(C_BORDER_BRIGHT, 1.0),
-                        1.0,
-                    );
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        "Cancelar",
-                        state.cancel_rect,
-                        "Segoe UI",
-                        s(13.0),
-                        TextWeight::SemiBold,
-                        hex_color(C_TEXT, 1.0),
-                        TextAlign::Center,
-                        true,
-                        false,
-                    );
-
-                    let confirm_hov = state.hovered == Some(HitZone::Confirm);
-                    let (conf_fill, conf_border, conf_text) = if !valid {
-                        (
-                            hex_color(C_SURFACE, 0.7),
-                            hex_color(C_BORDER, 0.7),
-                            hex_color(C_MUTED, 0.6),
-                        )
-                    } else if confirm_hov {
-                        (
-                            hex_color(C_PRIMARY_HOVER, 1.0),
-                            hex_color(C_PRIMARY_HOVER, 1.0),
-                            hex_color(0x0B1220, 1.0),
-                        )
-                    } else {
-                        (
-                            hex_color(C_PRIMARY, 1.0),
-                            hex_color(C_PRIMARY_HOVER, 1.0),
-                            hex_color(0x0B1220, 1.0),
-                        )
-                    };
-                    fill_and_stroke_round_rect(
-                        &rt,
-                        state.confirm_rect,
-                        s(9.0),
-                        conf_fill,
-                        conf_border,
-                        1.0,
-                    );
-                    draw_text(
-                        &rt,
-                        &dwrite,
-                        state.action.confirm_label(),
-                        state.confirm_rect,
-                        "Segoe UI",
-                        s(13.0),
-                        TextWeight::Bold,
-                        conf_text,
-                        TextAlign::Center,
-                        true,
-                        false,
-                    );
-
-                    state.canvas.end_frame(dest_hdc, cw, ch);
-                }
-
-                EndPaint(hwnd, &mut ps);
+                state.surface.paint(|p| state.draw(p));
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),

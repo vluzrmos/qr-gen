@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::EM_SETSEL;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_SHIFT, VK_TAB};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -23,9 +25,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app_window;
-use crate::dialog::{DialogKind, DialogResult, show_manual_update_dialog, show_modern_dialog};
+use crate::dialog::{
+    DialogResult, install_mode_label, show_about_dialog, show_manual_update_dialog,
+};
 use crate::updater::{self, CURRENT_VERSION, CheckOutcome, REPO_URL, UpdateInfo};
-use crate::win_util::{create_badged_tray_icon, create_qr_gen_icon, open_url, to_wide};
+use crate::win_util::{
+    create_badged_tray_icon, create_qr_gen_icon, open_url, show_error_message, to_wide,
+};
 
 pub const TRAY_CLASS_NAME: &str = "QrGenTrayWindowClass";
 pub const WM_SHOW_MAIN_WINDOW: u32 = WM_APP + 2;
@@ -180,7 +186,13 @@ pub fn run_app(start_in_tray: bool) {
             SetTimer(tray_hwnd, TIMER_INITIAL_CHECK, initial_delay, None);
         }
 
-        let main_hwnd = app_window::create_main_window(tray_hwnd, start_in_tray);
+        let main_hwnd = match app_window::create_main_window(tray_hwnd, start_in_tray) {
+            Ok(hwnd) => hwnd,
+            Err(err) => {
+                show_error_message("QR Gen", &format!("Não foi possível abrir a janela.\n\n{err}"));
+                null_mut()
+            }
+        };
         MAIN_HWND_RAW.store(main_hwnd as isize, Ordering::SeqCst);
 
         let mut msg: MSG = std::mem::zeroed();
@@ -204,6 +216,10 @@ pub fn run_app(start_in_tray: bool) {
                         && (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0
                     {
                         if app_window::handle_ctrl_v(main_hwnd) {
+                            continue;
+                        }
+                    } else if (vk == VK_RETURN || vk == VK_SPACE) && msg.hwnd == main_hwnd {
+                        if app_window::activate_focused_control(main_hwnd) {
                             continue;
                         }
                     } else if vk == VK_ESCAPE {
@@ -406,6 +422,7 @@ pub fn show_app_menu(tray_hwnd: HWND, anchor_x: i32, anchor_y: i32, from_window:
             TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON
         };
 
+        crate::fluent::apply_menu_theme();
         SetForegroundWindow(tray_hwnd);
         TrackPopupMenu(
             hmenu,
@@ -527,31 +544,26 @@ fn handle_about_dialog() {
         return;
     }
 
-    let mode = if updater::is_installed_mode() {
-        "Instalado"
-    } else {
-        "Portátil"
-    };
+    let mode = install_mode_label();
     let auto_status = if AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
         "Ativada (a cada 12 horas)"
     } else {
         "Desativada (100% offline)"
     };
-    let body = format!(
-        "Nome: QR Gen — Gerador de QR Code\nMantenedor: Vagner Luz do Carmo (@vluzrmos)\nGitHub: {REPO_URL}\nVersão: v{CURRENT_VERSION}\nBuild: {} ({}, {})\nModo: {mode}\nAtualização automática: {auto_status}\n\nRecursos:\n• 12 tipos de QR Code (URL, Wi-Fi, Contato, Texto, PIX, WhatsApp, E-mail, Telefone, SMS, Localização, Evento, 2FA)\n• Prévia vetorial em tempo real (SVG)\n• Exportação SVG, PNG, JPG e área de transferência com validação de tamanho mínimo",
+    let details = format!(
+        "QR Gen v{CURRENT_VERSION}\nInstalação: {mode}\nAtualização automática: {auto_status}\nBuild: {} ({}, {})\nMantenedor: Vagner Luz do Carmo (@vluzrmos)\nRepositório: {REPO_URL}",
         env!("BUILD_GIT_HASH"),
         env!("BUILD_PROFILE"),
         env!("BUILD_TARGET"),
     );
+    let rows = vec![
+        ("Versão", CURRENT_VERSION.to_string()),
+        ("Instalação", mode.to_string()),
+        ("Atualização automática", auto_status.to_string()),
+        ("Mantenedor", "Vagner Luz do Carmo".to_string()),
+    ];
 
-    let res = show_modern_dialog(
-        DialogKind::About,
-        "Sobre — QR Gen",
-        "QR Gen — Gerador de QR Code",
-        &body,
-        Some(&body),
-        Some("Abrir repositório no GitHub"),
-    );
+    let res = show_about_dialog(rows, &details);
 
     if res == DialogResult::PrimaryAction {
         open_url(REPO_URL);

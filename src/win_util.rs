@@ -3,11 +3,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmFlush,
-    DwmSetWindowAttribute,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DwmFlush, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
@@ -16,61 +14,112 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::UI::Controls::EM_GETSEL;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DI_NORMAL, DrawIconEx, HICON, ICONINFO, SW_HIDE, SW_SHOWNORMAL, ShowWindow,
+    CreateIconIndirect, DI_NORMAL, DrawIconEx, GetSystemMetrics, GetWindowTextLengthW,
+    GetWindowTextW, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MB_ICONERROR, MB_OK,
+    MB_SETFOREGROUND, MessageBoxW, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_SHOWNORMAL, SendMessageW,
+    SetWindowTextW, ShowWindow,
 };
 
 const CF_UNICODETEXT: u32 = 13;
-
-// Palette for DWM titlebar (COLORREF = 0x00BBGGRR)
-pub const DWM_COL_BG: u32 = 0x002A_170F; // #0F172A
-pub const DWM_COL_TEXT: u32 = 0x00FC_FAF8; // #F8FAFC
-pub const DWM_COL_BORDER: u32 = 0x0055_3333; // #334155
 
 pub fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
 }
 
-pub fn apply_dark_titlebar(hwnd: HWND) {
+pub fn normalize_crlf(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut prev_cr = false;
+    for ch in s.chars() {
+        if ch == '\n' && !prev_cr {
+            out.push('\r');
+        }
+        out.push(ch);
+        prev_cr = ch == '\r';
+    }
+    out
+}
+
+pub fn edit_text(edit: HWND) -> String {
     unsafe {
-        let dark: u32 = 1;
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        let corner: u32 = DWMWCP_ROUND as u32;
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &corner as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_COLOR as u32,
-            &DWM_COL_BG as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_TEXT_COLOR as u32,
-            &DWM_COL_TEXT as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as u32,
-            &DWM_COL_BORDER as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
+        let len = GetWindowTextLengthW(edit).max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        let copied = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+        String::from_utf16_lossy(&buf[..copied])
+    }
+}
+
+pub fn selected_edit_text(edit: HWND) -> Option<String> {
+    let (mut start, mut end) = (0u32, 0u32);
+    unsafe {
+        SendMessageW(
+            edit,
+            EM_GETSEL,
+            &mut start as *mut u32 as WPARAM,
+            &mut end as *mut u32 as LPARAM,
         );
     }
+    // Positions are in UTF-16 units
+    let text: Vec<u16> = edit_text(edit).encode_utf16().collect();
+    let selection = text.get(start as usize..(end as usize).min(text.len()))?;
+    (!selection.is_empty()).then(|| strip_cr(&String::from_utf16_lossy(selection)))
+}
+
+pub fn strip_cr(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "")
+}
+
+pub fn set_edit_text(edit: HWND, text: &str) {
+    let text = to_wide(text);
+    unsafe { SetWindowTextW(edit, text.as_ptr()) };
+}
+
+/// Plain message box, for errors that may come from the drawing code itself.
+pub fn show_error_message(title: &str, text: &str) {
+    let (title, text) = (to_wide(title), to_wide(text));
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        );
+    }
+}
+
+/// Application icon at the given size. The caller destroys it.
+pub fn load_app_icon(width: i32, height: i32) -> HICON {
+    unsafe {
+        LoadImageW(
+            GetModuleHandleW(null()),
+            std::ptr::without_provenance(1), // icon resource id set in build.rs
+            IMAGE_ICON,
+            width,
+            height,
+            LR_DEFAULTCOLOR,
+        ) as HICON
+    }
+}
+
+/// Icons for a window class, as `(hIcon, hIconSm)`.
+///
+/// They belong to the class for the whole process lifetime, so they must not be destroyed when a
+/// window closes: the next window of the same class would show a generic icon.
+pub fn window_class_icons() -> (HICON, HICON) {
+    let (big, small) = unsafe {
+        (
+            GetSystemMetrics(SM_CXICON).max(32),
+            GetSystemMetrics(SM_CXSMICON).max(16),
+        )
+    };
+    (load_app_icon(big, big), load_app_icon(small, small))
 }
 
 pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
@@ -314,21 +363,21 @@ pub fn create_qr_gen_icon() -> HICON {
     #[rustfmt::skip]
     const PATTERN: [&str; 16] = [
         "................",
-        ".#####..#.#####.",
-        ".#...#....#...#.",
-        ".#.###.##.#.#.#.",
-        ".#.###....#.#.#.",
-        ".#...#.##.#...#.",
-        ".#####..#.#####.",
-        "........#.......",
-        ".##.###.#.......",
-        ".#....#....++...",
-        ".#####....++++..",
-        ".#...#...++++++.",
-        ".#.###...++++++.",
-        ".#.###....++++..",
-        ".#...#.....++...",
-        ".#####..........",
+        "................",
+        "................",
+        "...####.####....",
+        "...#..#.#..#....",
+        "...#..#.#..#....",
+        "...####.####....",
+        "................",
+        "...####.++++....",
+        "...#..#.++++....",
+        "...#..#.++++....",
+        "...####.++++....",
+        "................",
+        "................",
+        "................",
+        "................",
     ];
 
     unsafe {
@@ -357,11 +406,11 @@ pub fn create_qr_gen_icon() -> HICON {
                 let color: u32 = if corner {
                     0x0000_0000
                 } else if border {
-                    0xFF10_B981 // emerald #10B981
+                    0xFF33_4155 // slate #334155
                 } else if ch == b'+' {
-                    0xFF34_D399 // light emerald #34D399
-                } else if ch == b'#' {
                     0xFFF8_FAFC // white #F8FAFC
+                } else if ch == b'#' {
+                    0xFF38_BDF8 // cyan #38BDF8
                 } else {
                     0xFF0F_172A // deep slate #0F172A
                 };

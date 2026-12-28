@@ -84,7 +84,7 @@ impl CameraError {
             CameraError::NotFound => {
                 "Conecte uma webcam ao computador e tente novamente.".to_string()
             }
-            CameraError::Blocked => "Permita que aplicativos da área de trabalho usem a câmera em Privacidade e segurança. Depois, clique em Usar Câmera novamente.".to_string(),
+            CameraError::Blocked => "Permita que aplicativos da área de trabalho usem a câmera em Privacidade e segurança. Depois, clique em Usar câmera novamente.".to_string(),
             CameraError::InUse => {
                 "Feche o outro aplicativo que está usando a câmera e tente novamente.".to_string()
             }

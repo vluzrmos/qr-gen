@@ -26,12 +26,13 @@ impl QrEcc {
         }
     }
 
-    pub fn desc_label(self) -> &'static str {
+    /// How much of the code can be damaged and still be read.
+    pub fn recovery_percent(self) -> u32 {
         match self {
-            QrEcc::L => "L (7%)",
-            QrEcc::M => "M (15%)",
-            QrEcc::Q => "Q (25%)",
-            QrEcc::H => "H (30%)",
+            QrEcc::L => 7,
+            QrEcc::M => 15,
+            QrEcc::Q => 25,
+            QrEcc::H => 30,
         }
     }
 
@@ -78,7 +79,6 @@ pub struct GeneratedQr {
     pub version_num: i16,
     pub module_count: u32,
     pub quiet_zone: u32,
-    pub ecc: QrEcc,
     pub modules: Vec<bool>,
     pub fg_rgb: (u8, u8, u8),
     pub bg_rgb: (u8, u8, u8),
@@ -109,7 +109,6 @@ impl GeneratedQr {
             version_num,
             module_count,
             quiet_zone: style.quiet_zone,
-            ecc: style.ecc,
             modules,
             fg_rgb: style.fg_rgb,
             bg_rgb: style.bg_rgb,
